@@ -43,7 +43,6 @@ windows_oem_xiaomi_elish/
 | **触控屏 (250Hz)** | ✅ 已适配 | `06_elish-touch` | QUP0 SE4 GENI SPI (`0x00990000`) 轮询读取 NT36523 并上报 HID |
 | **官方磁吸键盘与触控板** | ✅ 已适配 | `07_elish-keyboard` | `USB\VID_3206&PID_3FFC&MI_01` HID 下层过滤 |
 | **8 扬声器音频** | ✅ 已适配 | `08_elish-audio` + `adsp.*` + `cs35l41*` | ADSP PAS 启动 + GLINK/APR 路由 + MI2S2 + 8× CS35L41 I2C 初始化 |
-| **内置麦克风 (`WCD938x`)** | 🧪 独立测试包 | `MicTest` (`elish-audio-mic-test`) | `WCD938x ADC1/AMIC1 -> SoundWire (swr2) -> TX_MACRO -> TX_CODEC_DMA_TX_3 (0xB037)` |
 | **四轴传感器** | ✅ 已适配 | `09_elish-sensors` + `slpi.*` | SLPI PAS 启动 + FastRPC + QMI SSC -> Windows HID Sensor Class |
 | **北斗 / GPS 定位** | ✅ 已适配 | `10_elish-gps` | QUP0 SE5 GENI UART (`0x00994000`) @ 921600 + PM8150 GPIO3 时钟 -> `COMx` |
 | **USB-C 5V OTG 供电** | ✅ 已适配 | `11_elish-otg` + `elish-otg.ps1` | SPMI 控制 PM8150B `CMD_OTG` (`0x1140`)，带充电器防冲突互锁 |
