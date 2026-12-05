@@ -39,7 +39,7 @@ cd C:\Users\Administrator\Desktop\windows_oem_xiaomi_elish\Install; .\build-all.
 powershell -ExecutionPolicy Bypass -File "\\tsclient\C\Users\Administrator\Desktop\windows_oem_xiaomi_elish\Install\install-all.ps1"
 ```
 
-- 脚本会依次完成：导入 `ElishTestDriverCert.cer` -> 复制固件 -> 按 `01..16` 安装 `Kona` 驱动 -> 按 `01..13` 安装小米平板 5 Pro 专属驱动（含 `03_WLAN_QCA6390`） -> 创建 `ROOT\ELISH_GPS` -> 注册 `11_elish-otg` 与音频修复任务。
+- 脚本会依次完成：导入 `ElishTestDriverCert.cer` -> 复制固件 -> 按 `01..16` 安装 `Kona` 驱动 -> 按 `01..14` 安装小米平板 5 Pro 专属驱动（含 `03_WLAN_QCA6390`） -> 创建 `ROOT\ELISH_GPS` -> 注册 `11_elish-otg` -> 创建 `ROOT\ELISH_TORCH` -> 注册音频修复任务。
 - **防无限重启机制**：安装过程中若遇到需要重启的驱动（如 `01_elish-pep`），脚本会推迟重启并继续安装全部剩余驱动，直到所有驱动都安装完毕后再在末尾统一提示重启一次。
 - 如仅想将驱动写入 DriverStore 而不立即触发设备重启，可追加 `-StageOnly` 参数，全部完成后重启一次即可生效。
 

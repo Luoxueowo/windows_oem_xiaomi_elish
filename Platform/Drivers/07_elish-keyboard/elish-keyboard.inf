@@ -6,7 +6,7 @@ Signature   = "$Windows NT$"
 Class       = HIDClass
 ClassGuid   = {745a17a0-74d3-11d0-b6fe-00a0c90f57da}
 Provider    = %ProviderName%
-DriverVer = 12/05/2026,14.29.52.751
+DriverVer = 12/05/2026,19.48.5.223
 CatalogFile = elish-keyboard.cat
 PnpLockdown = 1
 

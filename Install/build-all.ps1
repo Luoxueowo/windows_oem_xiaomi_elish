@@ -41,7 +41,7 @@ if ($cert) {
 # Prebuilt driver folders in Platform\Drivers\ that must be preserved (not built from Sources\)
 $PrebuiltDirs = @("03_WLAN_QCA6390")
 
-# Ordered strictly by installation dependency priority (01..13; 03_WLAN_QCA6390 is prebuilt)
+# Ordered strictly by installation dependency priority (01..14; 03_WLAN_QCA6390 is prebuilt)
 $Drivers = @(
     @{ OutName = "01_elish-pep";       Name = "elish-pep";       Proj = "elishpep.vcxproj";       Sys = "elishpep.sys";       Infs = @("elishpep.inf"); UseMakeCat = $false },
     @{ OutName = "02_elish-pwr";       Name = "elish-pwr";       Proj = "elishpwr.vcxproj";       Sys = "elishpwr.sys";       Infs = @("elishpwr.inf"); UseMakeCat = $false },
@@ -53,8 +53,9 @@ $Drivers = @(
     @{ OutName = "09_elish-sensors";   Name = "elish-sensors";   Proj = "elish-sensors.vcxproj";  Sys = "elish-sensors.sys";  Infs = @("elish-sensors.inf"); UseMakeCat = $false },
     @{ OutName = "10_elish-gps";       Name = "elish-gps";       Proj = "elish-gps.vcxproj";      Sys = "elish-gps.sys";      Infs = @("elish-gps.inf"); UseMakeCat = $false },
     @{ OutName = "11_elish-otg";       Name = "elish-otg";       Proj = "elish-otg.vcxproj";      Sys = "elish-otg.sys";      Infs = @(); UseMakeCat = $false },
-    @{ OutName = "12_elish-usb-inbox"; Name = "elish-usb-inbox"; Proj = $null;                    Sys = $null;                Infs = @("elishusb.inf", "elishhid.inf", "elishnet.inf"); UseMakeCat = $true },
-    @{ OutName = "13_elish-null";      Name = "elish-null";      Proj = $null;                    Sys = $null;                Infs = @("elish-null.inf"); UseMakeCat = $false }
+    @{ OutName = "12_elish-torch";     Name = "elish-torch";     Proj = "elish-torch.vcxproj";    Sys = "elish-torch.sys";    Infs = @("elish-torch.inf"); UseMakeCat = $false },
+    @{ OutName = "13_elish-usb-inbox"; Name = "elish-usb-inbox"; Proj = $null;                    Sys = $null;                Infs = @("elishusb.inf", "elishhid.inf", "elishnet.inf"); UseMakeCat = $true },
+    @{ OutName = "14_elish-null";      Name = "elish-null";      Proj = $null;                    Sys = $null;                Infs = @("elish-null.inf"); UseMakeCat = $false }
 )
 
 # Remove any stale directories from earlier numbering layouts (preserving prebuilt folders)
@@ -121,10 +122,13 @@ HashAlgorithms=SHA256
                 }
             } else {
                 foreach ($inf in $d.Infs) {
-                    $stampedInf = Join-Path $src "ARM64\Release\$inf"
-                    $rawInf     = Join-Path $src $inf
-                    if (Test-Path $stampedInf) {
-                        Copy-Item $stampedInf $dst -Force
+                    $stampedInf1 = Join-Path $src "ARM64\Release\$($d.Name)\$inf"
+                    $stampedInf2 = Join-Path $src "ARM64\Release\$inf"
+                    $rawInf      = Join-Path $src $inf
+                    if (Test-Path $stampedInf1) {
+                        Copy-Item $stampedInf1 $dst -Force
+                    } elseif (Test-Path $stampedInf2) {
+                        Copy-Item $stampedInf2 $dst -Force
                     } else {
                         Copy-Item $rawInf $dst -Force
                     }
@@ -146,4 +150,4 @@ HashAlgorithms=SHA256
     }
 }
 
-Write-Host "`nAll 12 built driver packages + 03_WLAN_QCA6390 are ready in Platform\Drivers\!" -ForegroundColor Green
+Write-Host "`nAll 13 built driver packages + 03_WLAN_QCA6390 are ready in Platform\Drivers\!" -ForegroundColor Green

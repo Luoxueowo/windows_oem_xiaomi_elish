@@ -1,6 +1,6 @@
 # Sources — 驱动源码总览
 
-本目录包含小米平板 5 Pro 的全部 12 个 Windows 11 ARM64 原生驱动源码工程，每个子目录均自带独立 `.vcxproj` 与 `README.md`。
+本目录包含小米平板 5 Pro 的全部 13 个 Windows 11 ARM64 原生驱动源码工程，每个子目录均自带独立 `.vcxproj` 与 `README.md`。
 
 | 目录 | 功能 | 设备管理器显示名称 |
 |---|---|---|
@@ -16,3 +16,5 @@
 | `elish-sensors/` | 4 轴传感器 (SLPI + SSC HID) | `Xiaomi Pad 5 Pro SLPI Sensor Hub` |
 | `elish-touch/` | 触控屏 (NT36523) | `Xiaomi Pad 5 Pro Touchscreen (NT36523)` |
 | `elish-usb-inbox/` | `USB\*` 通用类 ID 的 DriverDatabase 索引 | 根据实际接入设备展示 |
+| `elish-torch/` | 后置闪光灯/手电筒 (PM8150L SPMI) | `Xiaomi Pad 5 Pro PM8150L Torch LED` |
+

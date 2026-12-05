@@ -12,7 +12,7 @@
 windows_oem_xiaomi_elish/
 ├── README.md                              # 项目总览、硬件适配矩阵与技术架构说明
 ├── Mu-Silicium/                           # Mu-Silicium UEFI 平台包、DTB 与 ACPI DSDT.aml
-├── Sources/                               # 12 个独立 WDK ARM64 驱动源码（含硬件拓扑/原理/日志说明）
+├── Sources/                               # 13 个独立 WDK ARM64 驱动源码（含硬件拓扑/原理/日志说明）
 ├── Platform/
 │   ├── Drivers/                           # 01–13 按优先级排列的驱动包（含 03_WLAN_QCA6390 与 ElishTestDriverCert.cer）
 │   ├── Extensions/
@@ -21,7 +21,7 @@ windows_oem_xiaomi_elish/
 │   │   └── Scripts/                       # 背光控制、OTG 控制、GPS 测试、音频后台修复计划任务脚本
 │   └── Kona/                              # 01–16 高通 SM8250 通用平台驱动
 └── Install/
-    ├── README.md                          # 从分区部署到驱动安装的全流程教程
+    ├── README.md                          # 安装说明
     ├── build-all.ps1                      # 电脑端一键批量编译、签名并输出到 Platform\Drivers\
     ├── install-all.ps1                    # 平板端一键安装脚本
     ├── tools/startnet.cmd                 # Windows PE 驱动、固件自动注入脚本
@@ -46,8 +46,9 @@ windows_oem_xiaomi_elish/
 | **四轴传感器** | ✅ 已适配 | `09_elish-sensors` + `slpi.*` | SLPI PAS 启动 + FastRPC + QMI SSC -> Windows HID Sensor Class |
 | **北斗 / GPS 定位** | ✅ 已适配 | `10_elish-gps` | QUP0 SE5 GENI UART (`0x00994000`) @ 921600 + PM8150 GPIO3 时钟 -> `COMx` |
 | **USB-C 5V OTG 供电** | ✅ 已适配 | `11_elish-otg` + `elish-otg.ps1` | SPMI 控制 PM8150B `CMD_OTG` (`0x1140`)，带充电器防冲突互锁 |
-| **USB 外设与网络共享** | ✅ 已适配 | `12_elish-usb-inbox` | 收件箱 INF 绑定 Hub / U 盘 / USB HID / Android RNDIS & NCM |
-| **设备管理器无感叹号** | ✅ 已适配 | `13_elish-null` | 空驱动匹配 45 个未使用的平台占位 ACPI ID |
+| **后置闪光灯 / 手电筒** | ✅ 已适配 | `12_elish-torch` + `elish-torch.ps1` | SPMI 控制 PM8150L Flash LED (`0x05D3`)，支持开关/亮度调节 (`ROOT\ELISH_TORCH`) |
+| **USB 外设与网络共享** | ✅ 已适配 | `13_elish-usb-inbox` | 收件箱 INF 绑定 Hub / U 盘 / USB HID / Android RNDIS & NCM |
+| **设备管理器无感叹号** | ✅ 已适配 | `14_elish-null` | 空驱动匹配 45 个未使用的平台占位 ACPI ID |
 
 ---
 
@@ -58,7 +59,7 @@ windows_oem_xiaomi_elish/
 | **Adreno 650 GPU (`qcdx`)** | 🔄 下一阶段重点 | UEFI 已提供基础显示输出；3D 加速需适配社区 `qcdx` 驱动并打通 `GPUCC` 时钟、CX GDSC 电源域与 `Adreno SMMU (0x03DA0000)` 上下文映射。 |
 | **内置麦克风 (`VA_MACRO DMIC`)** | ⏸ 暂缓 | `LPASS_VOTE` 与 `VA_CORE_MCLK` 已可投票成功，但 `AFE START (VA_CDC_DMA_TX_0)` 返回 `ADSP_ENOTREADY (err=9)`，需进一步分析 ADSP VA 拓扑与 LPI 引脚握手。 |
 | **6A 高功率快充** | ⏸ 暂缓 | PM8150B 默认维持安全的 1.5A 充电；高功率需要额外实现 `SMB5` VBUS 协商与 `bq2597x` 电荷泵温控保护逻辑。 |
-| **侧边指纹 (`Goodix GF3626`)** | ⏸ 暂缓（高风险） | 指纹 SPI 位于 TrustZone 安全世界，依赖 `QSEECom` SMC 调用与闭源 `gfenu` TA，且需实现 Windows Hello (WBDI/WBF) 适配器；错误的 SMC/TLMM 操作会触发系统硬重启。 |
+| **侧边指纹 (`Goodix GF3626`)** | ⏸ 暂缓 | 指纹 SPI 位于 TrustZone，依赖 `QSEECom` SMC 调用与闭源 `gfenu` TA，且需实现 Windows Hello (WBDI/WBF) 适配器；错误的 SMC/TLMM 操作会触发系统硬重启。 |
 | **前后摄像头** | ❌ 未适配 | Windows ARM64 缺少 SM8250 CamSS / ISP / 图像传感器内核驱动框架。 |
 
 ---

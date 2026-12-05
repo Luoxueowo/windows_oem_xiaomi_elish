@@ -73,9 +73,9 @@ if (Test-Path $KonaDir) {
     }
 }
 
-Write-Host "=== 3. Installing Xiaomi Pad 5 Pro drivers (01..13 in priority order, excluding GPS before node creation) ===" -ForegroundColor Cyan
+Write-Host "=== 3. Installing Xiaomi Pad 5 Pro drivers (01..14 in priority order, excluding GPS/Torch before node creation) ===" -ForegroundColor Cyan
 if (Test-Path $DrvDir) {
-    Get-ChildItem $DrvDir -Directory | Sort-Object Name | Where-Object { $_.Name -notmatch "elish-gps$" } | ForEach-Object {
+    Get-ChildItem $DrvDir -Directory | Sort-Object Name | Where-Object { $_.Name -notmatch "elish-gps$" -and $_.Name -notmatch "elish-torch$" } | ForEach-Object {
         Get-ChildItem $_.FullName -Filter "*.inf" -Recurse | Sort-Object FullName | ForEach-Object {
             Install-InfPackage -InfPath $_.FullName -StageOnlyMode:$StageOnly
         }
@@ -106,6 +106,24 @@ if ($otgSys) {
     Copy-Item $otgSys "C:\Windows\System32\drivers\elish-otg.sys" -Force
     sc.exe create elish-otg type= kernel start= demand binPath= "\SystemRoot\System32\drivers\elish-otg.sys" 2>$null | Out-Null
     sc.exe start elish-otg 2>$null | Out-Null
+}
+
+Write-Host "=== 5b. Creating ROOT\ELISH_TORCH node (if missing) & installing 12_elish-torch ===" -ForegroundColor Cyan
+$torchDev = Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -like "*ELISH_TORCH*" }
+if (-not $torchDev) {
+    Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public class TorchDev{[StructLayout(LayoutKind.Sequential)]public struct D{public uint s;public Guid g;public uint i;public IntPtr r;}[DllImport("setupapi.dll",SetLastError=true)]public static extern IntPtr SetupDiCreateDeviceInfoList(ref Guid g,IntPtr h);[DllImport("setupapi.dll",CharSet=CharSet.Unicode,SetLastError=true)]public static extern bool SetupDiCreateDeviceInfoW(IntPtr l,string n,ref Guid g,string d,IntPtr h,uint f,ref D o);[DllImport("setupapi.dll",CharSet=CharSet.Unicode,SetLastError=true)]public static extern bool SetupDiSetDeviceRegistryPropertyW(IntPtr l,ref D o,uint p,byte[] b,uint sz);[DllImport("setupapi.dll",SetLastError=true)]public static extern bool SetupDiCallClassInstaller(uint f,IntPtr l,ref D o);[DllImport("setupapi.dll")]public static extern bool SetupDiDestroyDeviceInfoList(IntPtr l);}'
+    $tg = [Guid]"{4d36e97d-e325-11ce-bfc1-08002be10318}"
+    $th = [TorchDev]::SetupDiCreateDeviceInfoList([ref]$tg, [IntPtr]::Zero)
+    $td = New-Object TorchDev+D; $td.s = [Runtime.InteropServices.Marshal]::SizeOf($td)
+    [void][TorchDev]::SetupDiCreateDeviceInfoW($th, "ELISH_TORCH", [ref]$tg, "Xiaomi Pad 5 Pro PM8150L Torch LED", [IntPtr]::Zero, 1, [ref]$td)
+    $tb = [Text.Encoding]::Unicode.GetBytes("ROOT\ELISH_TORCH`0`0")
+    [void][TorchDev]::SetupDiSetDeviceRegistryPropertyW($th, [ref]$td, 1, $tb, $tb.Length)
+    [void][TorchDev]::SetupDiCallClassInstaller(0x19, $th, [ref]$td)
+    [void][TorchDev]::SetupDiDestroyDeviceInfoList($th)
+}
+$torchInf = Get-ChildItem $DrvDir -Filter "elish-torch.inf" -Recurse | Select-Object -First 1 -ExpandProperty FullName
+if ($torchInf) {
+    Install-InfPackage -InfPath $torchInf -StageOnlyMode:$StageOnly
 }
 
 Write-Host "=== 6. Registering silent ElishAudioFix logon task ===" -ForegroundColor Cyan

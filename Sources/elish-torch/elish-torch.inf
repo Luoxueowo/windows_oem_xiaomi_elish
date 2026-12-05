@@ -1,0 +1,57 @@
+;
+; elish-torch.inf - Xiaomi Pad 5 Pro (elish) PM8150L Flash/Torch LED Driver
+;
+
+[Version]
+Signature="$WINDOWS NT$"
+Class=System
+ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider=%ProviderName%
+DriverVer=12/05/2026,1.0.0.0
+CatalogFile=elish-torch.cat
+PnpLockdown=1
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+elish-torch.sys = 1,,
+
+[Manufacturer]
+%ManufacturerName%=Standard,NTARM64
+
+[Standard.NTARM64]
+%DeviceDesc%=ElishTorch_Device, ROOT\ELISH_TORCH
+
+[ElishTorch_Device.NT]
+CopyFiles=Drivers_Dir
+
+[Drivers_Dir]
+elish-torch.sys
+
+[ElishTorch_Device.NT.Services]
+AddService = elish-torch,%SPSVCINST_ASSOCSERVICE%, ElishTorch_Service_Inst
+
+[ElishTorch_Service_Inst]
+DisplayName    = %ServiceDesc%
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 1
+ServiceBinary  = %12%\elish-torch.sys
+
+[ElishTorch_Device.NT.Wdf]
+KmdfService = elish-torch, ElishTorch_Wdf
+
+[ElishTorch_Wdf]
+KmdfLibraryVersion = 1.15
+
+[Strings]
+SPSVCINST_ASSOCSERVICE = 0x00000002
+ProviderName     = "Xiaomi Pad 5 Pro Windows Project"
+ManufacturerName = "Xiaomi Pad 5 Pro Windows Project"
+DeviceDesc       = "Xiaomi Pad 5 Pro PM8150L Torch LED"
+ServiceDesc      = "Xiaomi Pad 5 Pro PM8150L Torch LED Driver"
+DiskName         = "elish-torch Installation Disk"

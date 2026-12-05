@@ -36,5 +36,6 @@ cd C:\Users\Administrator\Desktop\windows_oem_xiaomi_elish\Install
 9. `09_elish-sensors\` — SLPI + FastRPC + QMI + VHF HID 传感器中枢
 10. `10_elish-gps\` — 北斗/GPS 虚拟串口 (`ROOT\ELISH_GPS`)
 11. `11_elish-otg\` — USB-C 5V OTG 手动控制内核服务
-12. `12_elish-usb-inbox\` — USB Hub/存储/HID/RNDIS/NCM 收件箱驱动绑定（含 `elishusb\`、`elishhid\`、`elishnet\` 三个独立 `.inf`/`.cat` 子目录）
-13. `13_elish-null\` — 占位空驱动（消除设备管理器未用节点感叹号）
+12. `12_elish-torch\` — 后置闪光灯/手电筒驱动 (`ROOT\ELISH_TORCH`，PM8150L SPMI)
+13. `13_elish-usb-inbox\` — USB Hub/存储/HID/RNDIS/NCM 收件箱驱动绑定（含 `elishusb\`、`elishhid\`、`elishnet\` 三个独立 `.inf`/`.cat` 子目录）
+14. `14_elish-null\` — 占位空驱动（消除设备管理器未用节点感叹号）

@@ -7,7 +7,7 @@ Class       = System
 ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
 Provider    = %Mfg%
 CatalogFile = elishbl.cat
-DriverVer = 12/05/2026,14.29.43.916
+DriverVer = 12/05/2026,19.47.56.887
 PnpLockdown = 1
 
 [DestinationDirs]

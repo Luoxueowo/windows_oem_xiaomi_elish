@@ -36,7 +36,7 @@ public static class ElishOtgNative {
 "@
 Add-Type -TypeDefinition $cs -ErrorAction SilentlyContinue | Out-Null
 
-$h = [ElishOtgNative]::CreateFile("\\.\ElishOtg", 0xC0000000, 3, [IntPtr]::Zero, 3, 0, [IntPtr]::Zero)
+$h = [ElishOtgNative]::CreateFile("\\.\ElishOtg", [Convert]::ToUInt32("C0000000", 16), 3, [IntPtr]::Zero, 3, 0, [IntPtr]::Zero)
 if ($h.IsInvalid) {
     throw "打开 \\.\ElishOtg 失败，错误码: $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"
 }
