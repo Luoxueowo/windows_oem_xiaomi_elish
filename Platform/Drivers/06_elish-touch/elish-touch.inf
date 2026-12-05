@@ -1,0 +1,65 @@
+;
+; elish-touch.inf - elish touchscreen: own GENI SPI + NT36523, exposed as a HID touch screen.
+; Stack: ACPI\QCOM250F PDO -> elish-touch (lower filter, does the work) -> mshidkmdf (HID shim) -> hidclass
+;
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = HIDClass
+ClassGuid   = {745a17a0-74d3-11d0-b6fe-00a0c90f57da}
+Provider    = %Mfg%
+CatalogFile = elish-touch.cat
+DriverVer = 12/05/2026,14.29.48.164
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %Disk%,,,""
+
+[SourceDisksFiles]
+elish-touch.sys = 1,,
+
+[Manufacturer]
+%Mfg% = Std,NTARM64.10.0...16299
+
+[Std.NTARM64.10.0...16299]
+%Desc% = Nt_Inst, ACPI\QCOM250F
+
+[Nt_Inst.NT]
+Include   = MsHidKmdf.inf
+Needs     = MsHidKmdf.NT
+CopyFiles = Nt_Files
+
+[Nt_Files]
+elish-touch.sys
+
+[Nt_Inst.NT.HW]
+AddReg = Nt_HW_AddReg
+
+[Nt_HW_AddReg]
+HKR,,"LowerFilters",0x00010000,"elish-touch"
+
+[Nt_Inst.NT.Services]
+Include    = MsHidKmdf.inf
+Needs      = MsHidKmdf.NT.Services
+AddService = elish-touch,, Nt_Svc
+
+[Nt_Svc]
+DisplayName   = %Desc%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %13%\elish-touch.sys
+
+[Nt_Inst.NT.Wdf]
+KmdfService = elish-touch, Nt_Wdf
+
+[Nt_Wdf]
+KmdfLibraryVersion = 1.31
+
+[Strings]
+Mfg  = "Xiaomi Pad 5 Pro Windows Project"
+Disk = "elish-touch install disk"
+Desc = "Xiaomi Pad 5 Pro Touchscreen (NT36523)"
+

@@ -1,0 +1,64 @@
+;
+; elishbl.inf - KTZ8866 backlight (Xiaomi Pad 5 Pro / elish)
+;
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %Mfg%
+CatalogFile = elishbl.cat
+DriverVer = 12/05/2026,14.29.43.916
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %Disk%,,,""
+
+[SourceDisksFiles]
+elishbl.sys = 1,,
+
+[Manufacturer]
+%Mfg% = Std,NTARM64.10.0...16299
+
+[Std.NTARM64.10.0...16299]
+%Desc% = Ktz_Inst, ACPI\ELIS8866
+
+[Ktz_Inst.NT]
+CopyFiles = Ktz_Files
+
+[Ktz_Files]
+elishbl.sys
+
+[Ktz_Inst.NT.HW]
+AddReg = Ktz_HW
+
+[Ktz_HW]
+HKR,,Brightness,0x00010003,1009
+HKR,,MinLevel,0x00010003,50
+HKR,,MaxLevel,0x00010003,2047
+HKR,,BootLevel,0x00010003,0xFFFFFFFF
+HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GRGWGX;;;BA)(A;;GRGW;;;WD)"
+
+[Ktz_Inst.NT.Services]
+AddService = elishbl, 0x00000002, Ktz_Svc
+
+[Ktz_Svc]
+DisplayName   = %Desc%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %13%\elishbl.sys
+
+[Ktz_Inst.NT.Wdf]
+KmdfService = elishbl, Ktz_Wdf
+
+[Ktz_Wdf]
+KmdfLibraryVersion = 1.31
+
+[Strings]
+Mfg  = "Xiaomi Pad 5 Pro Windows Project"
+Disk = "elishbl install disk"
+Desc = "Xiaomi Pad 5 Pro Backlight (KTZ8866)"
+

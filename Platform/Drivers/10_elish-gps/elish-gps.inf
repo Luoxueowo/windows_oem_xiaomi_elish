@@ -1,0 +1,56 @@
+;
+; elish-gps.inf - Xiaomi Pad 5 Pro (elish) Airoha AG3335 GNSS (Virtual COM Port)
+;
+
+[Version]
+Signature="$WINDOWS NT$"
+Class=Ports
+ClassGuid={4d36e978-e325-11ce-bfc1-08002be10318}
+Provider=%ProviderName%
+DriverVer = 12/05/2026,14.30.9.583
+CatalogFile=elish-gps.cat
+PnpLockdown=1
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+elish-gps.sys = 1,,
+
+[Manufacturer]
+%ManufacturerName%=Standard,NTARM64
+
+[Standard.NTARM64]
+%DeviceDesc%=ElishGps_Device, ROOT\ELISH_GPS
+
+[ElishGps_Device.NT]
+CopyFiles=Drivers_Dir
+AddReg=ElishGps_AddReg
+
+[Drivers_Dir]
+elish-gps.sys
+
+[ElishGps_AddReg]
+HKR,,PortSubClass,1,01
+
+[ElishGps_Device.NT.Services]
+AddService = elish-gps,%SPSVCINST_ASSOCSERVICE%, ElishGps_Service_Inst
+
+[ElishGps_Service_Inst]
+DisplayName    = %ServiceDesc%
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 1
+ServiceBinary  = %12%\elish-gps.sys
+
+[Strings]
+SPSVCINST_ASSOCSERVICE = 0x00000002
+ProviderName     = "Xiaomi Pad 5 Pro Windows Project"
+ManufacturerName = "Xiaomi Pad 5 Pro Windows Project"
+DeviceDesc       = "Xiaomi Pad 5 Pro Airoha AG3335 GNSS (COM)"
+ServiceDesc      = "Xiaomi Pad 5 Pro AG3335 GNSS Driver"
+DiskName         = "elish-gps Installation Disk"
+

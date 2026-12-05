@@ -1,0 +1,54 @@
+;
+; elishbatt.inf - Xiaomi Pad 5 Pro (elish) battery: PM8150B fuel gauge via SPMI (child of elishpwr)
+;
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = Battery
+ClassGuid   = {72631e54-78a4-11d0-bcf7-00aa00b7b32a}
+Provider    = %Mfg%
+CatalogFile = elishbatt.cat
+DriverVer = 12/05/2026,14.29.39.449
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %Disk%,,,""
+
+[SourceDisksFiles]
+elishbatt.sys = 1,,
+
+[Manufacturer]
+%Mfg% = Std,NTARM64.10.0...16299
+
+[Std.NTARM64.10.0...16299]
+%Desc% = Batt_Inst, ELISH\PM8150B_BATT
+
+[Batt_Inst.NT]
+CopyFiles = Batt_Files
+
+[Batt_Files]
+elishbatt.sys
+
+[Batt_Inst.NT.Services]
+AddService = elishbatt, 0x00000002, Batt_Svc
+
+[Batt_Svc]
+DisplayName   = %Desc%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %13%\elishbatt.sys
+
+[Batt_Inst.NT.Wdf]
+KmdfService = elishbatt, Batt_Wdf
+
+[Batt_Wdf]
+KmdfLibraryVersion = 1.31
+
+[Strings]
+Mfg  = "Xiaomi Pad 5 Pro Windows Project"
+Disk = "elishbatt install disk"
+Desc = "Xiaomi Pad 5 Pro Battery (PM8150B)"
+

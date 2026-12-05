@@ -1,0 +1,63 @@
+;
+; elishusb.inf -- OTG step A2: inbox USB stack on the host side, no binaries.
+; The image's DriverDatabase has no USB\* device-id index, so inbox usbhub3/usb/usbstor
+; never match. This package only adds the IDs and pulls install sections via Include/Needs.
+;
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = USB
+ClassGUID   = {36FC9E60-C465-11CF-8056-444553540000}
+Provider    = %Prov%
+CatalogFile = elishusb.cat
+DriverVer   = 11/10/2026,1.0.0.1
+PnpLockdown = 1
+
+[ControlFlags]
+ExcludeFromSelect = *
+
+[Manufacturer]
+%Prov% = Std, NTARM64
+
+[Std.NTARM64]
+%RootHub.Desc%   = ElishHub3, USB\ROOT_HUB30
+%Hub30.Desc%     = ElishHub3, USB\USB30_HUB
+%Hub20.Desc%     = ElishHub3, USB\USB20_HUB
+%Hub20.Desc%     = ElishHub3, USB\Class_09
+%Composite.Desc% = ElishComposite, USB\COMPOSITE
+%Stor.Desc%      = ElishStor, USB\Class_08&SubClass_02&Prot_50
+%Stor.Desc%      = ElishStor, USB\Class_08&SubClass_05&Prot_50
+%Stor.Desc%      = ElishStor, USB\Class_08&SubClass_06&Prot_50
+%Stor.Desc%      = ElishStor, USB\Class_08&SubClass_08&Prot_50
+%Stor.Desc%      = ElishStor, USB\Class_08&SubClass_08&Prot_52
+
+[ElishHub3.NT]
+Include = usbhub3.inf
+Needs   = Generic.Install.NT
+
+[ElishHub3.NT.Services]
+Include = usbhub3.inf
+Needs   = Generic.Install.NT.Services
+
+[ElishComposite.NT]
+Include = usb.inf
+Needs   = Composite.Dev.NT
+
+[ElishComposite.NT.Services]
+Include = usb.inf
+Needs   = Composite.Dev.NT.Services
+
+[ElishStor.NT]
+Include = usbstor.inf
+Needs   = USBSTOR_BULK.NT
+
+[ElishStor.NT.Services]
+Include = usbstor.inf
+Needs   = USBSTOR_BULK.NT.Services
+
+[Strings]
+Prov           = "Xiaomi Pad 5 Pro Windows Project"
+RootHub.Desc   = "Xiaomi Pad 5 Pro USB Root Hub (inbox usbhub3)"
+Hub30.Desc     = "Xiaomi Pad 5 Pro SuperSpeed USB Hub (inbox usbhub3)"
+Hub20.Desc     = "Xiaomi Pad 5 Pro USB Hub (inbox usbhub3)"
+Composite.Desc = "Xiaomi Pad 5 Pro USB Composite Device (inbox usbccgp)"
+Stor.Desc      = "Xiaomi Pad 5 Pro USB Mass Storage (inbox usbstor)"

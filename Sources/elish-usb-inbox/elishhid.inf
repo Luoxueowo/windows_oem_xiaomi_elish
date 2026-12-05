@@ -1,0 +1,38 @@
+;
+; elishhid.inf -- OTG step A2: inbox HidUsb for USB HID interfaces (keyboard, mouse), no binaries.
+; Same reason as elishusb.inf: no USB\* ids in the image's DriverDatabase index.
+;
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = HIDClass
+ClassGUID   = {745a17a0-74d3-11d0-b6fe-00a0c90f57da}
+Provider    = %Prov%
+CatalogFile = elishhid.cat
+DriverVer   = 11/10/2026,1.0.0.1
+PnpLockdown = 1
+
+[ControlFlags]
+ExcludeFromSelect = *
+
+[Manufacturer]
+%Prov% = Std, NTARM64
+
+[Std.NTARM64]
+%Hid.Desc% = ElishHid, USB\Class_03&SubClass_01
+%Hid.Desc% = ElishHid, USB\Class_03
+
+[ElishHid.NT]
+Include = input.inf
+Needs   = HID_Inst.NT
+
+[ElishHid.NT.HW]
+Include = input.inf
+Needs   = HID_Inst.NT.HW
+
+[ElishHid.NT.Services]
+Include = input.inf
+Needs   = HID_Inst.NT.Services
+
+[Strings]
+Prov     = "Xiaomi Pad 5 Pro Windows Project"
+Hid.Desc = "Xiaomi Pad 5 Pro USB Input Device (inbox HidUsb)"

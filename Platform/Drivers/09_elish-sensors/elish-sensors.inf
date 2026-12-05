@@ -1,0 +1,54 @@
+; Xiaomi Pad 5 Pro SLPI / SSC Sensors Driver (elish-sensors.sys)
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4D36E97D-E325-11CE-BFC1-08002BE10318}
+Provider    = %MfgName%
+DriverVer = 12/05/2026,14.30.3.469
+CatalogFile = elish-sensors.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+elish-sensors.sys = 1
+
+[Manufacturer]
+%MfgName% = ElishSns_Models,NTARM64
+
+[ElishSns_Models.NTARM64]
+%ElishSns.DeviceDesc% = ElishSns_Install, ACPI\ELIS0009
+
+[ElishSns_Install.NT]
+CopyFiles = ElishSns_CopyFiles
+
+[ElishSns_CopyFiles]
+elish-sensors.sys
+
+[ElishSns_Install.NT.HW]
+AddReg = ElishSns_VhfFilter
+
+[ElishSns_VhfFilter]
+HKR,,LowerFilters,0x00010008,"vhf"
+
+[ElishSns_Install.NT.Services]
+AddService = ElishSensors, 0x00000002, ElishSns_Service_Inst
+
+[ElishSns_Service_Inst]
+DisplayName    = %ElishSns.SvcDesc%
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 1
+ServiceBinary  = %12%\elish-sensors.sys
+
+[Strings]
+MfgName             = "Xiaomi Pad 5 Pro Windows Project"
+DiskName            = "Xiaomi Pad 5 Pro Sensors Driver Disk"
+ElishSns.DeviceDesc = "Xiaomi Pad 5 Pro SLPI Sensor Hub"
+ElishSns.SvcDesc    = "Xiaomi Pad 5 Pro SLPI Sensor Hub Driver"
+

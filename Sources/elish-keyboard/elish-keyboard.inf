@@ -1,0 +1,66 @@
+;
+; elish-keyboard.inf
+;
+[Version]
+Signature   = "$Windows NT$"
+Class       = HIDClass
+ClassGuid   = {745a17a0-74d3-11d0-b6fe-00a0c90f57da}
+Provider    = %ProviderName%
+DriverVer   = 12/03/2026,1.0.0.0
+CatalogFile = elish-keyboard.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskId1%,,,""
+
+[SourceDisksFiles]
+elish-keyboard.sys = 1,,
+
+[Manufacturer]
+%ProviderName% = Standard, NTARM64.10.0...16299
+
+[Standard.NTARM64.10.0...16299]
+%DeviceDesc% = elish-keyboard, USB\VID_3206&PID_3FFC&MI_01
+
+[elish-keyboard.NT]
+Include   = input.inf
+Needs     = HID_Inst.NT
+CopyFiles = elish-keyboard.NT.Copy
+
+[elish-keyboard.NT.Copy]
+elish-keyboard.sys
+
+[elish-keyboard.NT.HW.AddReg]
+HKR,, "LowerFilters", 0x00010008, "elish-keyboard"
+
+[elish-keyboard.NT.HW]
+Include = input.inf
+Needs   = HID_Inst.NT.HW
+AddReg  = elish-keyboard.NT.HW.AddReg
+
+[elish-keyboard.NT.Services]
+AddService = elish-keyboard,, elish-keyboard_Service_Inst
+Include    = input.inf
+Needs      = HID_Inst.NT.Services
+
+[elish-keyboard_Service_Inst]
+DisplayName   = %SvcDesc%
+ServiceType   = %SERVICE_KERNEL_DRIVER%
+StartType     = %SERVICE_DEMAND_START%
+ErrorControl  = %SERVICE_ERROR_NORMAL%
+ServiceBinary = %13%\elish-keyboard.sys
+
+[Strings]
+ProviderName   = "Xiaomi Pad 5 Pro Windows Project"
+DiskId1        = "elish-keyboard Installation Disk #1"
+DeviceDesc     = "Xiaomi Pad 5 Pro Magnetic Keyboard Filter"
+SvcDesc        = "elish-keyboard Service"
+
+SERVICE_KERNEL_DRIVER = 1
+SERVICE_AUTO_START = 2
+SERVICE_DEMAND_START = 3
+SERVICE_BOOT_START = 0
+SERVICE_ERROR_NORMAL = 1

@@ -1,0 +1,72 @@
+; Xiaomi Pad 5 Pro (elish) Null Driver for unused SM8250 reference ACPI nodes
+; Clears Device Manager yellow bangs for unpopulated/unimplemented QCOM ACPI stubs
+; NOTE: ACPI\QCOM257D (USB Type-C) is intentionally excluded.
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4D36E97D-E325-11CE-BFC1-08002BE10318}
+Provider    = %MfgName%
+DriverVer   = 12/03/2026,1.0.0.1
+CatalogFile = elish-null.cat
+PnpLockdown = 1
+
+[Manufacturer]
+%MfgName% = ElishNull_Models,NTARM64
+
+[ElishNull_Models.NTARM64]
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM2507
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM2508
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\VEN_QCOM&DEV_2509&SUBSYS_MTP08250&REV_0002
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM250E
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM2513
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM2514
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM2518
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM251B
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM2531
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM2535
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM254C
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM254E
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM2550
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM255A
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM255C
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM255D
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM255E
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM255F
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM2561
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM2562
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM2563
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM2565
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM2567
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM2569
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM256D
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM2572
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM2576
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM2577
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM257F
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM2581
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM2583
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\VEN_QCOM&DEV_258C&SUBSYS_MTP08250&REV_0002
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM259B
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM259D
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM25A1
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM25A7
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM25A8
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM25AA
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM25AE
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM25CF
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM25D2
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOMFFFF
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\FSA04480
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\NTTS3652
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\SSDE
+
+[ElishNull_Install.NT]
+; Null driver - no files or services required
+
+[ElishNull_Install.NT.Services]
+AddService = , 0x00000002
+
+[Strings]
+MfgName              = "Xiaomi Pad 5 Pro Windows Project"
+ElishNull.DeviceDesc = "Xiaomi Pad 5 Pro Unused Platform Device (Null)"

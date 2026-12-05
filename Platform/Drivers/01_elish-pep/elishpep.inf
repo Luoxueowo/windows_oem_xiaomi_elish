@@ -1,0 +1,169 @@
+; SPDX-License-Identifier: MIT
+;
+; elishpep.inf -- elishpep v3: Power Engine Plugin (PEP) for the \_SB.PEP0 stub.
+; HWID ACPI\ELIS0002 = _HID of Device(PEP0) in elish-pep.asl.
+; PepMode bits (read once in DriverEntry): 0 = inert stub, 0x1 = v2 (DPM, UCP0 allowlist),
+; 0x2 = R1 (read EPSS state regs), 0x4 = R2 (read EPSS LUT/VLUT + TSENS), 0x8 = E1 (accept CPUs, no P-states),
+; 0x10 = E2 (P-states; needs 0x2|0x4|0x8, else ignored). See elishpep.c.
+; 3.0.0.14: BOOT-START (StartType=0, LoadOrderGroup=Base) -- PoFx registration happens before the processors are
+; initialized. Kill switch: Parameters\Enable = REG_DWORD 0 => DriverEntry returns at once (no KMDF, no PoFx, no MMIO).
+; Offline rollback from Linux (SYSTEM hive, ControlSet001\Services\elishpep): Parameters\Enable=0, or Start=3 (+ PepMode=7
+; with PepModeE2/PepModeNext deleted)..
+; 3.0.0.16: one INSTANTANEOUS/FREQUENCY feedback counter (0x01 FeedbackCounterCount=1, 0x09, 0x0A) -- fxppm requires it
+; before it sends 0x0B. 0x2C/0x2F now FALSE + logged..
+; 3.0.0.17: 0x0A returns the real domain frequency from EPSS +0x20 (L after LMh, read-only mapping), per-CPU
+; counters for 0x0A, E2_ArmWhy=14 takes priority..
+; 3.0.0.18: stepped thermal limiter with hysteresis (Parameters PepThrMode=1 default, 0 = old behaviour;
+; PepTempHyst/PepTempMid/PepTempHigh/PepThrHoldS/PepThrUpS/PepThrFloor/PepTsSet), decision on TSENS0 sensors 1..15,
+; boot summary Pep_Sum rotated at start (Pep_SumPrev1..3, Pep_*Prev), event ring Pep_ThrRing..
+; 3.0.0.19: UART QUP0 SE6 service for \_SB.UAR7 (BT, qcuart8180), OFF by default: Parameters Se6Enable=0 => UAR7 not
+; accepted, no write to GCC/TLMM/SE6, read-only probe => Se6_* in Device Parameters. Se6Enable=1 => clock votes, SE6 RCG
+; per PoFxPowerControl index, GPIO16-19 -> qup6. Auto-kill: Se6_Tries+1 per boot with Se6Enable=1, > 1 => Se6Enable=0 and
+; Se6_AutoKill=1 (w3.ps1 resets Se6_Tries=0 after a good stage). IRP_MJ_SHUTDOWN => Pep_ShutN, Pep_Sum.Clean=1..
+; 3.0.0.21: Se6NoGate=1 => UAR7 F-states > 0 only logged, SE6 clock/GCC vote/GPLL0 kept + 1 s keep-alive; UAR7 event
+; ring Se6_Ring (16 + 64 x 24 bytes) flushed every second on new events (Se6RingZw=1 => also ZwFlushKey); ring in the
+; minidump via KbCallbackTriageDumpData; BtEnLowMs = BT_EN low time. Defaults 0/0/100 = 3.0.0.20 behaviour..
+; 3.0.0.22: wave 4a0 (Wi-Fi). All new switches default 0 and are RE-READ LIVE every 5 s (no reinstall, no reboot):
+; WlanEnMode (GPIO20 WLAN_EN high once per boot, auto-kill WlanEn_Pend), Pep_QcIfaces (Qualcomm PEP device interface +
+; QUERY_INTERFACE stubs; 2 = blocked in .22), Pcie4a0S (GCC/TLMM PCIe0 read-only log), Uar7SnapS (GENI SE6 ring while
+; clocked), ProdProfile/ProdFlushMin (Device Parameters only on events or every N minutes)..
+; 3.0.0.25: module 1 "cmd-db + RPMh" (elishpep_rpmh.h), OFF by default: Parameters RpmhMode=0 => no mapping, no MMIO.
+; 1 = read-only cmd-db list once per boot; 2 = votes are refused (not in this binary)..
+; 3.0.0.26: TSENS cap module (75/80 deg C), OFF by default: TsCapMode 0 = behaviour of 3.0.0.22, 1 = log only, 2 = refused
+; in this build (acts as 1; TSC_CAP_ALLOWED 0). No hardware writes of its own.. Contains module 1 of .25 (RpmhMode); no .23, no A+2 of .24.
+; 3.0.0.27: module 3 "EPSS direct" (elishpep_epss.h), OFF by default: EpssMode 0 = behaviour of 3.0.0.26, 1 = log only (no new MMIO),
+; 2 = refused in this build (acts as 1; EPS_WR_ALLOWED 0).. Contains .25 (RpmhMode) and .26 (TsCapMode).
+;
+; A PEP cannot unregister: after install/update a REBOOT is required, and the device cannot be
+; disabled/removed while Windows runs.
+;
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %Prov%
+CatalogFile = elishpep.cat
+DriverVer   = 12/03/2026,3.0.0.27
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %Disk%,,,""
+
+[SourceDisksFiles]
+elishpep.sys = 1
+
+[Manufacturer]
+%Prov% = Std, NTARM64
+
+[Std.NTARM64]
+%DeviceDesc% = PepDevice, ACPI\ELIS0002
+
+[PepDevice.NT]
+CopyFiles = PepCopy
+
+[PepCopy]
+elishpep.sys
+
+[PepDevice.NT.Services]
+AddService = elishpep, 0x00000002, PepService
+
+[PepService]
+DisplayName   = %SvcDesc%
+ServiceType   = 1
+; 3.0.0.14: 0 = SERVICE_BOOT_START. DriverEntry (and PoFxRegisterPluginEx) runs in the boot-driver phase, before the
+; processors' PPM initialization (Event 55) and before any demand-start driver calls PoFxRegisterDevice -- like qcpep
+; (StartType=0, LoadOrderGroup=Base), MS imx6pep and the MS PEP sample. "Core Platform Extensions" is NOT in
+; ServiceGroupOrder\List of this Windows 26100 image, "Base" is (after WdfLoadGroup), so Base, as qcpep.
+; AddService flags 0x2 (no NOCLOBBER_STARTTYPE/LOADORDERGROUP): a driver update rewrites Start/Group of an existing service.
+; The .sys must carry an EMBEDDED signature (winload checks boot drivers; the .cat alone is not enough).
+StartType     = 0
+LoadOrderGroup = Base
+ErrorControl  = 1
+ServiceBinary = %13%\elishpep.sys
+AddReg        = PepService.AddReg
+
+[PepService.AddReg]
+; 3.0.0.14 kill switch: 1 = on (default; missing value = 1), REG_DWORD 0 = DriverEntry returns STATUS_SUCCESS at once.
+; NOCLOBBER: a 0 set by hand (or offline from Linux) survives a driver update.
+HKR, Parameters, Enable, 0x00010003, 1
+; Kill switch / stage bits: 0 = inert stub, 1 = v2 behaviour (default). Bits 0x2/0x4/0x8/0x10 = R1/R2/E1/E2.
+; 0x00010003 = REG_DWORD + NOCLOBBER (a value changed by hand survives a driver update).
+HKR, Parameters, PepMode, 0x00010003, 0x1F
+; E2 ceiling per domain: REG_BINARY of exactly 3 bytes = LUT index silver, gold, prime (default 16, 11, 10).
+; 0x00000003 = REG_BINARY + NOCLOBBER.
+HKR, Parameters, PepMaxIdx, 0x00000003, 10, 0b, 0a
+; Own thermal limiter (E2), deg C * 10: above Soft -> boot (safe) index, above Hard -> index 0.
+HKR, Parameters, PepTempSoft, 0x00010003, 850
+HKR, Parameters, PepTempHard, 0x00010003, 950
+; Since 3.0.0.14 only logged (Pep_Discrete): discrete states (0x29/0x2B) are always announced, 0x0D is handled too.
+HKR, Parameters, PepDiscrete, 0x00010003, 0
+; 3.0.0.19 UART SE6 (\_SB.UAR7). All REG_DWORD + NOCLOBBER; read only in DriverEntry (take effect from the next boot).
+; Se6Enable: 0 = off (probe only, no hardware writes), 1 = serve UAR7. Se6Probe: 0 = no SE6 mapping/MMIO at all.
+; BtEnMode: 1 = drive BT_EN (GPIO21) high on UAR7 PREPARE (needs Se6Enable=1), 0 = never touch GPIO21.
+; AllowHighRates: 1 = allow qcuart indices 10..13 (> 3 Mbaud). Se6GateOnF1: 1 = drop the SE6 clock vote in F1.
+; Se6ClkHalf: 2 = auto by QUPV3_HW_VER (>= 2.5 or unreadable => clock/2), 1 = always /2, 0 = clock as qcuart asks.
+; Se6_Tries / Se6_AutoKill are written by the driver (not here): see.
+HKR, Parameters, Se6Enable, 0x00010003, 0
+HKR, Parameters, Se6Probe, 0x00010003, 1
+HKR, Parameters, BtEnMode, 0x00010003, 0
+HKR, Parameters, AllowHighRates, 0x00010003, 0
+HKR, Parameters, Se6GateOnF1, 0x00010003, 0
+HKR, Parameters, Se6ClkHalf, 0x00010003, 2
+; 3.0.0.21. Se6NoGate: 1 = ignore UAR7 idle F-states > 0 (keep clock), 0 = as 3.0.0.20. Se6RingZw: 1 = ZwFlushKey on
+; new ring events (every second while NoGate or for the first 600 s). BtEnLowMs: 50..2000, BT_EN low time (BtEnMode=1).
+HKR, Parameters, Se6NoGate, 0x00010003, 0
+HKR, Parameters, Se6RingZw, 0x00010003, 0
+HKR, Parameters, BtEnLowMs, 0x00010003, 100
+; 3.0.0.22. All REG_DWORD + NOCLOBBER, RE-READ LIVE by the driver every 5 s (change with reg add, no reboot).
+; WlanEnMode: 1 = drive GPIO20 (WLAN_EN) high once per boot (io OUT=1, then ctl 0x3C3); 1 -> 0 does NOT lower it (log only).
+;   Driver-written: WlanEn_Pend (crash guard), WlanEn_AutoKill (1 = WlanEnMode ignored until set back to 0 by hand).
+;   Set 1 ONLY when the WLAN rails are on (UEFI-D2+); before that keep 0.
+; Pep_QcIfaces: 0 = off, 1 = device interface {55beca03} + QUERY_INTERFACE {a0e1dd36}/{99f8bbdb} logging stubs,
+;   stubs log counter, IRQL and arguments only (r2: argument buffers are never read),
+;   2 = (blocked in 3.0.0.22, acts as 1 and logs "level 2 disabled").
+; Pcie4a0S: 0 = off, 1..60 = read-only snapshot period (s) of TLMM GPIO20/79/80/81 + GCC PCIE_0 GDSCR/CBCR/clkref.
+; Uar7SnapS: 0 = off, 1..60 = GENI SE6 register snapshot period (s), only with Se6Enable=1 and the SE6 clock on.
+; ProdProfile: 1 = write Device Parameters only on events or every ProdFlushMin minutes (1..60, default 10), no
+;   1-second ring flushes, Se6RingZw ignored. 0 = as 3.0.0.21.
+HKR, Parameters, WlanEnMode, 0x00010003, 0
+HKR, Parameters, Pep_QcIfaces, 0x00010003, 0
+HKR, Parameters, Pcie4a0S, 0x00010003, 0
+HKR, Parameters, Uar7SnapS, 0x00010003, 0
+HKR, Parameters, ProdProfile, 0x00010003, 0
+HKR, Parameters, ProdFlushMin, 0x00010003, 10
+; Se6WaitDurableMs: ignored in .22 (r2: wait compiled out, SE6_WAIT_ALLOWED 0; UAR7 power-control before
+;   Se6_Tries is durable => 0xC00000A3 at once, as 3.0.0.21). Not created by this INF.
+; 3.0.0.25. RpmhMode: REG_DWORD + NOCLOBBER, re-read live every 5 s. 0 = off, 1 = read-only cmd-db list (once per boot,
+;   not earlier than 120 s after DriverEntry), >= 2 = refused (Rpmh_Why=4).
+;   Driver-written: Rpmh_Pend (crash guard), Rpmh_AutoKill (1 = module ignored until set back to 0 by hand), Rpmh_Fails.
+HKR, Parameters, RpmhMode, 0x00010003, 0
+; 3.0.0.26 TSENS cap. Mode is latched at boot; live (every 5 s) it can only go DOWN. Missing value = default.
+; TsCapMode: 0 = off, 1 = log only, 2 = refused in this build (acts as 1, even with TsCapKey). Any other value = 0.
+; TsCapT1 / TsCapT2: deg C * 10, 600..900, T2 >= T1 + 20. Optional, not created here: TsCapHyst (50), TsCapMinS (10),
+;   TsCapStuckS (60), TsCapIdx1 (REG_BINARY 0d,09,08), TsCapIdx2 (0a,07,06).
+; Driver-written: TsCap_Pend (crash guard), TsCap_AutoKill (1 = module ignored until set back to 0 by hand).
+HKR, Parameters, TsCapMode, 0x00010003, 0
+HKR, Parameters, TsCapT1, 0x00010003, 750
+HKR, Parameters, TsCapT2, 0x00010003, 800
+; 3.0.0.27. EpssMode: REG_DWORD + NOCLOBBER, re-read live every 5 s (only lowers until reboot). 0 = off, 1 = log only,
+;   2 = refused in this build (acts as 1, even with EpssKey). Any other value = 0. Optional, not created here: EpssKey,
+;   EpssIdx (REG_BINARY 0d,09,08). Thresholds: TsCapT1/T2/Hyst/MinS/StuckS/Idx1/Idx2 (shared with the TSENS cap).
+; Driver-written: Epss_Pend (crash guard), Epss_AutoKill (1 = module ignored until set back to 0 by hand).
+HKR, Parameters, EpssMode, 0x00010003, 0
+; Optional extra allowlist (REG_MULTI_SZ), e.g.:  reg add ...\Services\elishpep\Parameters /v Allow /t REG_MULTI_SZ /d "\_SB.XXXX\0QCOMYYYY"
+; (a string starting with '\' = exact DeviceId match, otherwise = substring; case-insensitive)
+
+[PepDevice.NT.Wdf]
+KmdfService = elishpep, PepWdf
+
+[PepWdf]
+KmdfLibraryVersion = 1.33
+
+[Strings]
+Prov       = "Xiaomi Pad 5 Pro Windows Project"
+Disk       = "elishpep install"
+DeviceDesc = "Xiaomi Pad 5 Pro PEP (EPSS DVFS & Power Engine Plugin v3)"
+SvcDesc    = "Xiaomi Pad 5 Pro PEP Service v3"
