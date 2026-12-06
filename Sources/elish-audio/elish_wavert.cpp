@@ -160,7 +160,6 @@ public:
         *ActualSize = sz;
         *OffsetFromFirstPage = 0;
         *CacheType = MmCached;
-        elish_log("wavert: AllocateAudioBuffer req=%u actual=%u\n", RequestedSize, sz);
         return STATUS_SUCCESS;
     }
 
@@ -199,7 +198,6 @@ public:
 
     STDMETHODIMP_(NTSTATUS) SetState(_In_ KSSTATE State) override
     {
-        elish_log("wavert: SetState %u -> %u\n", (u32)m_state, (u32)State);
         if (State == KSSTATE_RUN && m_state != KSSTATE_RUN) {
             if (!m_buf || !m_buf_size) return STATUS_INVALID_DEVICE_STATE;
             if (!elish_sound_start_playback(m_buf, m_buf_size)) return STATUS_UNSUCCESSFUL;

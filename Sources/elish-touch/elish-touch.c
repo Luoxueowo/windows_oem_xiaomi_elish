@@ -566,18 +566,16 @@ VOID NtPoll(WDFTIMER t)
         goto rearm;
     }
     c->hbReads++;
-    {   /* Drop-out recovery: the NT36523/32 is flash-less. If it resets (ESD, rail glitch) it loses its firmware and
-           reads 0x77 / 0x00, or 0xFF with invalid FWINFO. Normal idle also reads 0xFF, so on sustained 0xFF (~3 s)
-           verify EV_FWINFO (ver ^ ~ver == 0xFF) before triggering BringUp. */
-        ULONG k, e77 = 1, e00 = 1, eFF = 1; BOOLEAN ffDead = FALSE; UCHAR fw[2] = { 0 }; NTSTATUS fwst = STATUS_SUCCESS;
+    {   /* Drop-out recovery: the NT36523/32 is flash-less. If it resets or enters stuck state (0x77, 0x00, 0xFD,
+           0xFE, etc. repeated across 8 bytes) recover after ~0.3 s. Normal idle reads 0xFF, so on sustained 0xFF
+           (~3 s) verify EV_FWINFO (ver ^ ~ver == 0xFF) before triggering BringUp. */
+        ULONG k, allSame = 1; BOOLEAN ffDead = FALSE; UCHAR fw[2] = { 0 }; NTSTATUS fwst = STATUS_SUCCESS;
         LARGE_INTEGER now;
-        for (k = 0; k < 8; k++) {
-            if (d[k] != 0x77) e77 = 0;
-            if (d[k] != 0x00) e00 = 0;
-            if (d[k] != 0xFF) eFF = 0;
+        for (k = 1; k < 8; k++) {
+            if (d[k] != d[0]) { allSame = 0; break; }
         }
-        if (e77 || e00) { c->deadPolls++; c->idleFfPolls = 0; }
-        else if (eFF) {
+        if (allSame && d[0] != 0xFF) { c->deadPolls++; c->idleFfPolls = 0; }
+        else if (allSame && d[0] == 0xFF) {
             c->deadPolls = 0; c->idleFfPolls++;
             if (c->idleFfPolls >= 250) {
                 c->idleFfPolls = 0;
@@ -589,7 +587,7 @@ VOID NtPoll(WDFTIMER t)
         if ((c->deadPolls >= 25 || ffDead) && now.QuadPart - c->lastRecover > 30000000LL) {
             CHAR dm[96];
             if (ffDead) RtlStringCbPrintfA(dm, sizeof(dm), "dead 0xFF (fw=%02X/%02X st=%08X) -> BringUp", fw[0], fw[1], fwst);
-            else RtlStringCbPrintfA(dm, sizeof(dm), e77 ? "dead 0x77 -> BringUp" : "dead 0x00 -> BringUp");
+            else RtlStringCbPrintfA(dm, sizeof(dm), "dead 0x%02X -> BringUp", d[0]);
             DiagLog(dm);
             c->lastRecover = now.QuadPart; c->recoveries++; c->deadPolls = 0; c->idleFfPolls = 0;
             LOG("recover #%lu: %s - re-downloading firmware", c->recoveries, dm);
@@ -776,7 +774,7 @@ static VOID DiagLog(PCSTR line)
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
     while (line[len] && len < sizeof(buf) - 3) { buf[len] = line[len]; len++; }
     buf[len++] = '\r'; buf[len++] = '\n';
-    RtlInitUnicodeString(&us, L"\\SystemRoot\\nt36523_diag.txt");
+    RtlInitUnicodeString(&us, L"\\SystemRoot\\Temp\\nt36523_diag.txt");
     InitializeObjectAttributes(&oa, &us, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
     if (NT_SUCCESS(ZwCreateFile(&h, FILE_APPEND_DATA | SYNCHRONIZE, &oa, &io, NULL, FILE_ATTRIBUTE_NORMAL,
                                 FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN_IF,

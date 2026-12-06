@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=MEDIA
 ClassGUID={4d36e96c-e325-11ce-bfc1-08002be10318}
 Provider=%Mfg%
-DriverVer = 12/06/2026,18.56.33.516
+DriverVer = 12/06/2026,21.47.20.123
 CatalogFile=elish-audio.cat
 PnpLockdown=1
 

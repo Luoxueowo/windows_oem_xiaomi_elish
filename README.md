@@ -12,7 +12,7 @@
 windows_oem_xiaomi_elish/
 ├── README.md                              # 项目总览、硬件适配矩阵与技术架构说明
 ├── Mu-Silicium/                           # Mu-Silicium UEFI 平台包、DTB 与 ACPI DSDT.aml
-├── Sources/                               # 14 个独立 WDK ARM64 驱动源码（含硬件拓扑/原理/日志说明）
+├── Sources/                               # 13 个独立 WDK ARM64 驱动源码（含硬件拓扑/原理/日志说明）
 ├── Platform/
 │   ├── Drivers/                           # 01–13 按优先级排列的驱动包（含 03_WLAN_QCA6390 与 ElishTestDriverCert.cer）
 │   ├── Extensions/

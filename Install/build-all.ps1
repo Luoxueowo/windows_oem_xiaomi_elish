@@ -40,11 +40,10 @@ if ($cert) {
 $SignSha1 = $cert.Thumbprint
 
 # Prebuilt driver folders in Platform\Drivers\ that must be preserved (not built from Sources\)
-$PrebuiltDirs = @("03_WLAN_QCA6390")
+$PrebuiltDirs = @("01_elish-pep", "03_WLAN_QCA6390")
 
 # Ordered strictly by installation dependency priority (01..14; 03_WLAN_QCA6390 is prebuilt)
 $Drivers = @(
-    @{ OutName = "01_elish-pep";       Name = "elish-pep";       Proj = "qcpep8250\QcPep8250.vcxproj"; Sys = "qcpep.sys";       Infs = @("qcpep8250.inf"); UseMakeCat = $false },
     @{ OutName = "02_elish-pwr";       Name = "elish-pwr";       Proj = "elishpwr.vcxproj";       Sys = "elishpwr.sys";       Infs = @("elishpwr.inf"); UseMakeCat = $false },
     @{ OutName = "04_elish-batt";      Name = "elish-batt";      Proj = "elishbatt.vcxproj";      Sys = "elishbatt.sys";      Infs = @("elishbatt.inf"); UseMakeCat = $false },
     @{ OutName = "05_elish-backlight"; Name = "elish-backlight"; Proj = "elishbl.vcxproj";        Sys = "elishbl.sys";        Infs = @("elishbl.inf"); UseMakeCat = $false },
@@ -163,6 +162,24 @@ HashAlgorithms=SHA256
     }
 }
 
+# Re-sign 01_elish-pep (prebuilt QualcommPEP SM8250 binary) with local test cert
+$pepDir = Join-Path $OutBase "01_elish-pep"
+if (Test-Path $pepDir) {
+    Write-Host "`n=== Re-signing 01_elish-pep ===" -ForegroundColor Cyan
+    $pepSys = Join-Path $pepDir "qcpep.sys"
+    if (Test-Path $pepSys) {
+        signtool sign /fd SHA256 /sha1 $SignSha1 $pepSys
+        if ($LASTEXITCODE -ne 0) { throw "signtool (.sys) failed for 01_elish-pep" }
+    }
+    $pepCat = Join-Path $pepDir "qcpep.cat"
+    Remove-Item $pepCat -Force -ErrorAction SilentlyContinue
+    & $Inf2Cat /os:Server10_arm64 /driver:$pepDir
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $pepCat)) { throw "Inf2Cat failed for 01_elish-pep" }
+    signtool sign /fd SHA256 /sha1 $SignSha1 $pepCat
+    if ($LASTEXITCODE -ne 0) { throw "signtool (.cat) failed for 01_elish-pep" }
+    Write-Host "Output -> $pepCat" -ForegroundColor Green
+}
+
 # Re-generate & sign catalog for 03_WLAN_QCA6390 (e.g. after replacing elish bdwlan.* BDF files)
 $wlanDir = Join-Path $OutBase "03_WLAN_QCA6390"
 if (Test-Path $wlanDir) {
@@ -256,4 +273,4 @@ $blobBlock
     Write-Host "Exported Offline CA Reg -> $outRegPath (Thumbprint: $tp)" -ForegroundColor Green
 }
 
-Write-Host "`nAll 13 built driver packages + 03_WLAN_QCA6390 are ready in Platform\Drivers\!" -ForegroundColor Green
+Write-Host "`nAll 12 built driver packages + 01_elish-pep + 03_WLAN_QCA6390 are ready in Platform\Drivers\!" -ForegroundColor Green

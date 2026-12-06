@@ -7,7 +7,7 @@ Signature="$WINDOWS NT$"
 Class=Ports
 ClassGuid={4d36e978-e325-11ce-bfc1-08002be10318}
 Provider=%ProviderName%
-DriverVer = 12/06/2026,18.56.46.154
+DriverVer = 12/06/2026,21.47.31.767
 CatalogFile=elish-gps.cat
 PnpLockdown=1
 

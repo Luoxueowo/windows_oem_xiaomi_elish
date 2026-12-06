@@ -11,7 +11,7 @@ cd C:\Users\Administrator\Desktop\windows_oem_xiaomi_elish\Install
 .\build-all.ps1
 ```
 
-运行成功后，本目录下会自动按安装优先顺序生成/保留以下 14 个驱动目录及测试证书（`03_WLAN_QCA6390` 为预编译专属固件包，`build-all.ps1` 会自动保留不会被覆盖或删除）：
+运行成功后，本目录下会自动按安装优先顺序生成/保留以下 14 个驱动目录及测试证书（`01_elish-pep` 与 `03_WLAN_QCA6390` 为预编译包，`build-all.ps1` 会自动保留并重新签名）：
 
 ### 签名证书：`ElishTestDriverCert.cer`
 - **说明**：`build-all.ps1` 会自动从编译机导出当前驱动签名所使用的 CA / 测试签名证书，保存为 `Platform\Drivers\ElishTestDriverCert.cer`。
