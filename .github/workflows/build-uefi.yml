@@ -1,0 +1,147 @@
+name: Build elish UEFI
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: UEFI build configuration
+        required: true
+        type: choice
+        options:
+          - RELEASE
+          - DEBUG
+        default: RELEASE
+      release_tag:
+        description: Release tag (leave empty to generate one)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and package Mu-elish.img
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    outputs:
+      upstream_sha: ${{ steps.upstream.outputs.sha }}
+    env:
+      BUILD_MODE: ${{ inputs.build_mode }}
+      CLANGPDB_AARCH64_PREFIX: aarch64-linux-gnu-
+
+    steps:
+      - name: Checkout elish project
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Checkout Mu-Silicium and its submodules
+        uses: actions/checkout@v7
+        with:
+          repository: Project-Silicium/Mu-Silicium
+          ref: main
+          path: Mu-Silicium-build
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Overlay elish platform files
+        run: rsync -a --exclude='Mu-elish.img' Mu-Silicium/ Mu-Silicium-build/
+
+      - name: Install build dependencies
+        working-directory: Mu-Silicium-build
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            build-essential \
+            clang \
+            curl \
+            gcc-aarch64-linux-gnu \
+            gettext \
+            git \
+            gnupg \
+            lld \
+            locales \
+            mono-devel \
+            nasm \
+            python3 \
+            python3-git \
+            python3-pip \
+            python3-venv \
+            uuid-dev
+          python3 -m pip install --break-system-packages -r pip-requirements.txt
+
+      - name: Build UEFI and Android boot image
+        working-directory: Mu-Silicium-build
+        run: |
+          python3 build_uefi.py -d elish -r "$BUILD_MODE" -c
+          test -s Mu-elish.img
+          sha256sum Mu-elish.img > Mu-elish.img.sha256
+
+      - name: Upload boot image
+        uses: actions/upload-artifact@v6
+        with:
+          name: elish-uefi-${{ inputs.build_mode }}-${{ github.run_number }}-attempt-${{ github.run_attempt }}
+          path: |
+            Mu-Silicium-build/Mu-elish.img
+            Mu-Silicium-build/Mu-elish.img.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Capture Mu-Silicium revision
+        id: upstream
+        run: echo "sha=$(git -C Mu-Silicium-build rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      BUILD_MODE: ${{ inputs.build_mode }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      UPSTREAM_SHA: ${{ needs.build.outputs.upstream_sha }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+
+    steps:
+      - name: Download boot image artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: elish-uefi-${{ inputs.build_mode }}-${{ github.run_number }}-attempt-${{ github.run_attempt }}
+          path: release-assets
+
+      - name: Publish GitHub Release
+        run: |
+          tag_name="$RELEASE_TAG"
+          if [[ -z "$tag_name" ]]; then
+            tag_name="elish-uefi-${BUILD_MODE,,}-${GITHUB_RUN_NUMBER}-attempt-${GITHUB_RUN_ATTEMPT}"
+          fi
+
+          if [[ ! "$tag_name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            echo "Invalid release tag: $tag_name" >&2
+            exit 1
+          fi
+
+          if gh release view "$tag_name" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $tag_name already exists" >&2
+            exit 1
+          fi
+
+          image_hash="$(cut -d ' ' -f 1 release-assets/Mu-elish.img.sha256)"
+          cat > "$RUNNER_TEMP/release-notes.md" <<EOF
+          ## elish UEFI $BUILD_MODE
+
+          - Project commit: $GITHUB_SHA
+          - Mu-Silicium upstream commit: $UPSTREAM_SHA
+          - SHA-256: $image_hash
+          EOF
+
+          gh release create "$tag_name" \
+            release-assets/Mu-elish.img \
+            release-assets/Mu-elish.img.sha256 \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "elish UEFI $BUILD_MODE ($GITHUB_RUN_NUMBER)" \
+            --notes-file "$RUNNER_TEMP/release-notes.md"
