@@ -68,7 +68,7 @@ windows_oem_xiaomi_elish/
 
 - [scx110a/xiaomi-elish-driver-pack](https://github.com/scx110a/xiaomi-elish-driver-pack)
 - [luckyle7749/elish-alarm](https://github.com/luckyle7749/elish-alarm)
-- [cag56/pipa-woa](https://github.com/cag56/pipa-woa)
+- [nishant713/woa-pipa-v2](https://github.com/nishant713/woa-pipa-v2)
 - [Project-Aloha](https://github.com/Project-Aloha)
 
 - 本仓库自研 WDK 驱动源码遵循对应开源协议发布；
