@@ -138,10 +138,6 @@
 
     <FirstLogonCommands>
       <SynchronousCommand wcm:action="add">
-        <Order>1</Order><Description>收集设备/驱动日志</Description>
-        <CommandLine>cmd /c md C:\elish-logs 2&gt;nul &amp; pnputil /enum-devices /problem &gt; C:\elish-logs\problem-devices.txt &amp; pnputil /enum-devices &gt; C:\elish-logs\all-devices.txt &amp; driverquery /v &gt; C:\elish-logs\drivers.txt &amp; powercfg /a &gt; C:\elish-logs\sleep-states.txt</CommandLine>
-      </SynchronousCommand>
-      <SynchronousCommand wcm:action="add">
         <Order>2</Order><Description>永不睡眠，屏幕超时</Description>
         <CommandLine>cmd /c powercfg /change standby-timeout-ac 0 &amp; powercfg /change standby-timeout-dc 0 &amp; powercfg /change disk-timeout-ac 0 &amp; powercfg /change disk-timeout-dc 0 &amp; powercfg /change monitor-timeout-ac 10 &amp; powercfg /change monitor-timeout-dc 5</CommandLine>
       </SynchronousCommand>
@@ -155,11 +151,11 @@
       </SynchronousCommand>
       <SynchronousCommand wcm:action="add">
         <Order>5</Order><Description>永久自动登录（去掉次数限制）</Description>
-        <CommandLine>cmd /c reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v AutoAdminLogon /t REG_SZ /d 1 /f &amp; reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v DefaultUserName /t REG_SZ /d Administrator /f &amp; reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v DefaultPassword /t REG_SZ /d "" /f &amp; reg delete "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v AutoLogonCount /f</CommandLine>
+        <CommandLine>cmd /c reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v AutoAdminLogon /t REG_SZ /d 1 /f &amp; reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v DefaultUserName /t REG_SZ /d Administrator /f &amp; reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v DefaultPassword /t REG_SZ /d "" /f &amp; reg delete "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v AutoLogonCount /f 2&gt;nul &amp; exit /b 0</CommandLine>
       </SynchronousCommand>
       <SynchronousCommand wcm:action="add">
-        <Order>6</Order><Description>可选：启动失败不进 WinRE（WOA 上 WinRE 通常不可用）</Description>
-        <CommandLine>cmd /c bcdedit /set {current} bootstatuspolicy ignoreallfailures &amp; bcdedit /set {current} recoveryenabled no &amp; reagentc /disable</CommandLine>
+        <Order>6</Order><Description>恢复隐藏引导菜单、开启测试签名与禁用 WinRE（防止初始化过程重置 BCD）</Description>
+        <CommandLine>cmd /c mountvol S: /S &amp; bcdedit /store S:\EFI\Microsoft\Boot\BCD /set {bootmgr} displayorder {default} &amp; bcdedit /store S:\EFI\Microsoft\Boot\BCD /set {bootmgr} displaybootmenu no &amp; bcdedit /store S:\EFI\Microsoft\Boot\BCD /timeout 0 &amp; bcdedit /store S:\EFI\Microsoft\Boot\BCD /set {default} testsigning on &amp; bcdedit /store S:\EFI\Microsoft\Boot\BCD /set {default} nointegritychecks on &amp; bcdedit /store S:\EFI\Microsoft\Boot\BCD /set {default} bootstatuspolicy ignoreallfailures &amp; bcdedit /store S:\EFI\Microsoft\Boot\BCD /set {default} recoveryenabled no &amp; mountvol S: /D &amp; reagentc /disable 2&gt;nul &amp; exit /b 0</CommandLine>
       </SynchronousCommand>
     </FirstLogonCommands>
 

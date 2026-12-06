@@ -99,3 +99,8 @@
   # PCIe0 (QCA6390 Wi-Fi)
   #
   elishPkg/Drivers/PcieInitDxe/PcieInitDxe.inf
+
+  #
+  # Runtime Boot Variable Shim (prevents Windows Setup BCD failure)
+  #
+  elishPkg/Drivers/BootVarShimDxe/BootVarShimDxe.inf

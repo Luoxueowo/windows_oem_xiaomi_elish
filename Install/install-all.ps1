@@ -1,7 +1,10 @@
 ﻿param(
     [string]$RootPath = (Split-Path -Parent $PSScriptRoot),
     [switch]$StageOnly,
-    [switch]$NoRebootPrompt
+    [switch]$NoRebootPrompt,
+    [int]$AutoRebootSeconds = 0,
+    [switch]$LiveInstall,
+    [switch]$SkipKona
 )
 
 $ErrorActionPreference = "Continue"
@@ -20,12 +23,17 @@ function Install-InfPackage {
     )
     $relName = Split-Path $InfPath -Leaf
     Write-Host "Installing $InfPath"
-    if ($StageOnlyMode) {
+    if ($StageOnlyMode -or (-not $LiveInstall)) {
         & pnputil.exe /add-driver "$InfPath" | Out-Host
+        $code = $LASTEXITCODE
+        if ($code -eq 0 -or $code -eq 3010 -or $code -eq 1641) {
+            $script:RebootRequired = $true
+            $script:RebootDrivers.Add($relName)
+        }
     } else {
         & pnputil.exe /add-driver "$InfPath" /install | Out-Host
+        $code = $LASTEXITCODE
     }
-    $code = $LASTEXITCODE
     # Guard against Windows PnP auto-scheduling an unexpected mid-script reboot timer
     & shutdown.exe /a 2>$null | Out-Null
 
@@ -42,12 +50,35 @@ function Install-InfPackage {
     }
 }
 
-Write-Host "=== 0. Importing ElishTestDriverCert.cer (if present) ===" -ForegroundColor Cyan
+Write-Host "=== 0. Ensuring BCD boot settings (via ESP /store) & importing ElishTestDriverCert.cer ===" -ForegroundColor Cyan
+$espMountedHere = $false
+if (-not (Test-Path "S:\EFI\Microsoft\Boot\BCD")) {
+    & mountvol.exe S: /S 2>$null | Out-Null
+    if (Test-Path "S:\EFI\Microsoft\Boot\BCD") { $espMountedHere = $true }
+}
+if (Test-Path "S:\EFI\Microsoft\Boot\BCD") {
+    $bcdStore = "S:\EFI\Microsoft\Boot\BCD"
+    & bcdedit.exe /store $bcdStore /set "{bootmgr}" displayorder "{default}" 2>$null | Out-Null
+    & bcdedit.exe /store $bcdStore /set "{bootmgr}" displaybootmenu no 2>$null | Out-Null
+    & bcdedit.exe /store $bcdStore /timeout 0 2>$null | Out-Null
+    & bcdedit.exe /store $bcdStore /set "{default}" testsigning on 2>$null | Out-Null
+    & bcdedit.exe /store $bcdStore /set "{default}" nointegritychecks on 2>$null | Out-Null
+    & bcdedit.exe /store $bcdStore /set "{default}" bootstatuspolicy ignoreallfailures 2>$null | Out-Null
+    & bcdedit.exe /store $bcdStore /set "{default}" recoveryenabled no 2>$null | Out-Null
+    if ($espMountedHere) { & mountvol.exe S: /D 2>$null | Out-Null }
+}
 $cerPath = Join-Path $DrvDir "ElishTestDriverCert.cer"
 if (Test-Path $cerPath) {
+    $cerObj = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($cerPath)
+    $now = Get-Date
+    if ($now -lt $cerObj.NotBefore) {
+        $targetDate = $cerObj.NotBefore.ToLocalTime().AddDays(1)
+        Set-Date -Date $targetDate | Out-Null
+        Write-Host "Tablet RTC ($($now.ToString('yyyy-MM-dd'))) < Cert NotBefore ($($cerObj.NotBefore.ToString('yyyy-MM-dd'))), synced clock -> $($targetDate.ToString('yyyy-MM-dd'))" -ForegroundColor Yellow
+    }
     certutil -addstore -f Root $cerPath | Out-Null
     certutil -addstore -f TrustedPublisher $cerPath | Out-Null
-    Write-Host "Imported certificate -> LocalMachine\Root & TrustedPublisher" -ForegroundColor Green
+    Write-Host "Imported certificate -> LocalMachine\Root & TrustedPublisher ($($cerObj.Thumbprint))" -ForegroundColor Green
 }
 
 Write-Host "=== 1. Copying firmware tree to C:\Windows\System32\drivers ===" -ForegroundColor Cyan
@@ -65,7 +96,7 @@ if (Test-Path $FwDir) {
 }
 
 Write-Host "=== 2. Installing Kona platform drivers (01..16 in priority order) ===" -ForegroundColor Cyan
-if (Test-Path $KonaDir) {
+if (-not $SkipKona -and (Test-Path $KonaDir)) {
     Get-ChildItem $KonaDir -Directory | Sort-Object Name | ForEach-Object {
         Get-ChildItem $_.FullName -Filter "*.inf" -Recurse | Sort-Object FullName | ForEach-Object {
             Install-InfPackage -InfPath $_.FullName -StageOnlyMode:$StageOnly
@@ -76,6 +107,7 @@ if (Test-Path $KonaDir) {
 Write-Host "=== 3. Installing Xiaomi Pad 5 Pro drivers (01..14 in priority order, excluding GPS/Torch before node creation) ===" -ForegroundColor Cyan
 if (Test-Path $DrvDir) {
     Get-ChildItem $DrvDir -Directory | Sort-Object Name | Where-Object { $_.Name -notmatch "elish-gps$" -and $_.Name -notmatch "elish-torch$" } | ForEach-Object {
+        $dirName = $_.Name
         Get-ChildItem $_.FullName -Filter "*.inf" -Recurse | Sort-Object FullName | ForEach-Object {
             Install-InfPackage -InfPath $_.FullName -StageOnlyMode:$StageOnly
         }
@@ -136,12 +168,35 @@ Write-Host "`n============================================================" -For
 if ($script:RebootRequired) {
     Write-Host "全部驱动已安装完成！以下驱动需要重启平板后生效：" -ForegroundColor Yellow
     $script:RebootDrivers | Select-Object -Unique | ForEach-Object { Write-Host "  - $_" -ForegroundColor Yellow }
-    if (-not $NoRebootPrompt) {
-        $ans = Read-Host "`n是否立即重启平板？输入 Y 立即重启，直接回车稍后手动重启"
-        if ($ans -match '^[Yy]$') {
-            Restart-Computer -Force
-        }
-    }
 } else {
-    Write-Host "全部驱动已安装完成！建议手动重启一次平板以确保全部服务按 Boot 顺序加载。" -ForegroundColor Green
+    Write-Host "全部驱动已安装完成！建议重启一次平板以确保全部服务按 Boot 顺序加载。" -ForegroundColor Green
+}
+
+if ($AutoRebootSeconds -gt 0) {
+    Write-Host "`n将在 $AutoRebootSeconds 秒后自动重启平板，按任意键或 Ctrl+C 可取消自动重启..." -ForegroundColor Cyan
+    $cancelled = $false
+    for ($sec = $AutoRebootSeconds; $sec -gt 0; $sec--) {
+        Write-Host "`r剩余 $sec 秒自动重启...   " -NoNewline -ForegroundColor Yellow
+        for ($tick = 0; $tick -lt 10; $tick++) {
+            if ([Console]::KeyAvailable) {
+                $null = [Console]::ReadKey($true)
+                $cancelled = $true
+                break
+            }
+            Start-Sleep -Milliseconds 100
+        }
+        if ($cancelled) { break }
+    }
+    Write-Host ""
+    if ($cancelled) {
+        Write-Host "已取消自动重启，请稍后手动重启平板。" -ForegroundColor Green
+    } else {
+        Write-Host "正在重启平板..." -ForegroundColor Yellow
+        Restart-Computer -Force
+    }
+} elseif ($script:RebootRequired -and -not $NoRebootPrompt) {
+    $ans = Read-Host "`n是否立即重启平板？输入 Y 立即重启，直接回车稍后手动重启"
+    if ($ans -match '^[Yy]$') {
+        Restart-Computer -Force
+    }
 }

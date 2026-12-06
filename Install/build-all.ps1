@@ -35,15 +35,16 @@ if ($cert) {
     Export-Certificate -Cert $exportCert -FilePath $cerPath -Type CERT -Force | Out-Null
     Write-Host "Exported CA/Signing Cert -> $cerPath ($($exportCert.Subject))" -ForegroundColor Green
 } else {
-    Write-Warning "未在 CurrentUser\My 或 LocalMachine\My 中找到匹配 '$CertName' 的证书，跳过导出 ElishTestDriverCert.cer"
+    throw "未在 CurrentUser\My 或 LocalMachine\My 中找到匹配 '$CertName' 的证书！"
 }
+$SignSha1 = $cert.Thumbprint
 
 # Prebuilt driver folders in Platform\Drivers\ that must be preserved (not built from Sources\)
 $PrebuiltDirs = @("03_WLAN_QCA6390")
 
 # Ordered strictly by installation dependency priority (01..14; 03_WLAN_QCA6390 is prebuilt)
 $Drivers = @(
-    @{ OutName = "01_elish-pep";       Name = "elish-pep";       Proj = "elishpep.vcxproj";       Sys = "elishpep.sys";       Infs = @("elishpep.inf"); UseMakeCat = $false },
+    @{ OutName = "01_elish-pep";       Name = "elish-pep";       Proj = "qcpep8250\QcPep8250.vcxproj"; Sys = "qcpep.sys";       Infs = @("qcpep8250.inf"); UseMakeCat = $false },
     @{ OutName = "02_elish-pwr";       Name = "elish-pwr";       Proj = "elishpwr.vcxproj";       Sys = "elishpwr.sys";       Infs = @("elishpwr.inf"); UseMakeCat = $false },
     @{ OutName = "04_elish-batt";      Name = "elish-batt";      Proj = "elishbatt.vcxproj";      Sys = "elishbatt.sys";      Infs = @("elishbatt.inf"); UseMakeCat = $false },
     @{ OutName = "05_elish-backlight"; Name = "elish-backlight"; Proj = "elishbl.vcxproj";        Sys = "elishbl.sys";        Infs = @("elishbl.inf"); UseMakeCat = $false },
@@ -82,11 +83,15 @@ foreach ($d in $Drivers) {
         }
 
         if ($d.Sys) {
+            $projSub = if ($d.Proj) { Split-Path -Parent $d.Proj } else { "" }
             $sysPath = Join-Path $src "ARM64\Release\$($d.Sys)"
+            if (-not (Test-Path $sysPath) -and $projSub) {
+                $sysPath = Join-Path (Join-Path $src $projSub) "ARM64\Release\$($d.Sys)"
+            }
             Copy-Item $sysPath $dst -Force
             # Embedded signature is required for boot-start drivers (e.g. elishpep.sys) checked by winload
             $dstSys = Join-Path $dst $d.Sys
-            signtool sign /fd SHA256 /n $CertName $dstSys
+            signtool sign /fd SHA256 /sha1 $SignSha1 $dstSys
             if ($LASTEXITCODE -ne 0) { throw "signtool (.sys) failed for $($d.Name)" }
         }
 
@@ -117,18 +122,26 @@ HashAlgorithms=SHA256
                     Remove-Item $cdfPath -Force -ErrorAction SilentlyContinue
 
                     $catPath = Join-Path $subDst $catName
-                    signtool sign /fd SHA256 /n $CertName $catPath
+                    signtool sign /fd SHA256 /sha1 $SignSha1 $catPath
                     if ($LASTEXITCODE -ne 0) { throw "signtool (.cat) failed for $inf" }
                 }
             } else {
                 foreach ($inf in $d.Infs) {
+                    $projSub     = if ($d.Proj) { Split-Path -Parent $d.Proj } else { "" }
+                    $targetBase  = if ($d.Sys) { [System.IO.Path]::GetFileNameWithoutExtension($d.Sys) } else { $d.Name }
                     $stampedInf1 = Join-Path $src "ARM64\Release\$($d.Name)\$inf"
                     $stampedInf2 = Join-Path $src "ARM64\Release\$inf"
+                    $stampedInf3 = if ($projSub) { Join-Path (Join-Path $src $projSub) "ARM64\Release\$targetBase\$inf" } else { "" }
+                    $stampedInf4 = if ($projSub) { Join-Path (Join-Path $src $projSub) "ARM64\Release\$inf" } else { "" }
                     $rawInf      = Join-Path $src $inf
                     if (Test-Path $stampedInf1) {
                         Copy-Item $stampedInf1 $dst -Force
                     } elseif (Test-Path $stampedInf2) {
                         Copy-Item $stampedInf2 $dst -Force
+                    } elseif ($stampedInf3 -and (Test-Path $stampedInf3)) {
+                        Copy-Item $stampedInf3 $dst -Force
+                    } elseif ($stampedInf4 -and (Test-Path $stampedInf4)) {
+                        Copy-Item $stampedInf4 $dst -Force
                     } else {
                         Copy-Item $rawInf $dst -Force
                     }
@@ -138,7 +151,7 @@ HashAlgorithms=SHA256
                 if ($LASTEXITCODE -ne 0) { throw "Inf2Cat failed for $($d.Name)" }
 
                 Get-ChildItem $dst -Filter "*.cat" | ForEach-Object {
-                    signtool sign /fd SHA256 /n $CertName $_.FullName
+                    signtool sign /fd SHA256 /sha1 $SignSha1 $_.FullName
                     if ($LASTEXITCODE -ne 0) { throw "signtool (.cat) failed for $($d.Name)" }
                 }
             }
@@ -148,6 +161,99 @@ HashAlgorithms=SHA256
     } finally {
         Pop-Location
     }
+}
+
+# Re-generate & sign catalog for 03_WLAN_QCA6390 (e.g. after replacing elish bdwlan.* BDF files)
+$wlanDir = Join-Path $OutBase "03_WLAN_QCA6390"
+if (Test-Path $wlanDir) {
+    Write-Host "`n=== Re-signing 03_WLAN_QCA6390 catalog ===" -ForegroundColor Cyan
+    $wlanCat = Join-Path $wlanDir "qcwlan6800sc81.cat"
+    Remove-Item $wlanCat -Force -ErrorAction SilentlyContinue
+    & $Inf2Cat /os:Server10_arm64 /driver:$wlanDir
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $wlanCat)) {
+        Write-Warning "Inf2Cat 未能生成 qcwlan6800sc81.cat，改用 makecat.exe 重新打包哈希..."
+        $wlanCdf = Join-Path $wlanDir "qcwlan6800sc81.cdf"
+        $fileLines = Get-ChildItem $wlanDir -File | Where-Object { $_.Extension -notin @(".cat", ".cdf") } | ForEach-Object {
+            "<HASH>$($_.Name)=$($_.FullName)"
+        }
+        $wlanCdfContent = @"
+[CatalogHeader]
+Name=qcwlan6800sc81.cat
+ResultDir=$wlanDir
+CatalogVersion=2
+HashAlgorithms=SHA256
+
+[CatalogFiles]
+$($fileLines -join "`r`n")
+"@
+        Set-Content -Path $wlanCdf -Value $wlanCdfContent -Encoding ASCII
+        & $MakeCat $wlanCdf
+        if ($LASTEXITCODE -ne 0) { throw "makecat failed for 03_WLAN_QCA6390" }
+        Remove-Item $wlanCdf -Force -ErrorAction SilentlyContinue
+    }
+    signtool sign /fd SHA256 /sha1 $SignSha1 $wlanCat
+    if ($LASTEXITCODE -ne 0) { throw "signtool (.cat) failed for 03_WLAN_QCA6390" }
+    Write-Host "Output -> $wlanCat" -ForegroundColor Green
+}
+
+# Generate Install\tools\elish_ca.reg directly from ElishTestDriverCert.cer (pure in-memory CERT_CONTEXT Blob)
+$cerOutPath = Join-Path $OutBase "ElishTestDriverCert.cer"
+$outRegPath = Join-Path $PSScriptRoot "tools\elish_ca.reg"
+if (Test-Path $cerOutPath) {
+    $regCert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($cerOutPath)
+    $tp      = $regCert.Thumbprint.ToUpper()
+    $ms = New-Object System.IO.MemoryStream
+    $bw = New-Object System.IO.BinaryWriter($ms)
+    try {
+        $sha1 = $regCert.GetCertHash()
+        $bw.Write([uint32]3)
+        $bw.Write([uint32]1)
+        $bw.Write([uint32]$sha1.Length)
+        $bw.Write($sha1)
+
+        $raw = $regCert.RawData
+        $bw.Write([uint32]32)
+        $bw.Write([uint32]1)
+        $bw.Write([uint32]$raw.Length)
+        $bw.Write($raw)
+        $bw.Flush()
+        $blobBytes = $ms.ToArray()
+    } finally {
+        $bw.Dispose()
+        $ms.Dispose()
+    }
+
+    $hexList = $blobBytes | ForEach-Object { $_.ToString("x2") }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append('"Blob"=hex:')
+    for ($i = 0; $i -lt $hexList.Count; $i++) {
+        [void]$sb.Append($hexList[$i])
+        if ($i -lt $hexList.Count - 1) {
+            [void]$sb.Append(",")
+            if ((($i + 1) % 25) -eq 0) {
+                [void]$sb.Append("`r`n  ")
+            }
+        }
+    }
+    $blobBlock = $sb.ToString()
+
+    $outRegDir = Split-Path -Parent $outRegPath
+    if (-not (Test-Path $outRegDir)) {
+        New-Item -ItemType Directory -Path $outRegDir -Force | Out-Null
+    }
+
+    $regContent = @"
+Windows Registry Editor Version 5.00
+
+[HKEY_LOCAL_MACHINE\OFFSW\Microsoft\SystemCertificates\ROOT\Certificates\$tp]
+$blobBlock
+
+[HKEY_LOCAL_MACHINE\OFFSW\Microsoft\SystemCertificates\TrustedPublisher\Certificates\$tp]
+$blobBlock
+
+"@
+    [System.IO.File]::WriteAllText($outRegPath, $regContent, [System.Text.Encoding]::Unicode)
+    Write-Host "Exported Offline CA Reg -> $outRegPath (Thumbprint: $tp)" -ForegroundColor Green
 }
 
 Write-Host "`nAll 13 built driver packages + 03_WLAN_QCA6390 are ready in Platform\Drivers\!" -ForegroundColor Green

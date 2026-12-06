@@ -12,7 +12,7 @@
 windows_oem_xiaomi_elish/
 ├── README.md                              # 项目总览、硬件适配矩阵与技术架构说明
 ├── Mu-Silicium/                           # Mu-Silicium UEFI 平台包、DTB 与 ACPI DSDT.aml
-├── Sources/                               # 13 个独立 WDK ARM64 驱动源码（含硬件拓扑/原理/日志说明）
+├── Sources/                               # 14 个独立 WDK ARM64 驱动源码（含硬件拓扑/原理/日志说明）
 ├── Platform/
 │   ├── Drivers/                           # 01–13 按优先级排列的驱动包（含 03_WLAN_QCA6390 与 ElishTestDriverCert.cer）
 │   ├── Extensions/
@@ -35,7 +35,7 @@ windows_oem_xiaomi_elish/
 
 | 硬件模块 | 状态 | 驱动 / 组件 | 核心技术方案 |
 |---|---|---|---|
-| **CPU 全核睿频与温控 (PEP)** | ✅ 已适配 | `01_elish-pep` (`ACPI\ELIS0002`) | Boot-Start PoFx PEP，`PepMode=0x1F` 默认开启 EPSS 三簇调频与 TSENS 温控 |
+| **高通平台电源管理 (PEP)** | ✅ 已适配 | `01_elish-pep` (`ACPI\QCOM2519`, `QcPep8250`) | 开源 QualcommPEP SM8250 移植版 Boot-Start PoFx PEP（自签名编译，负责 QUPv3/USB/ADSP 时钟与电源域） |
 | **蓝牙 (Bluetooth)** | ✅ 已适配 | `02_elish-pwr` + `htbtfw20.tlv` | 驱动接管 QUP0 SE6 GENI UART (`0x00998000`) 并挂载 `BthMini` 总线 |
 | **Wi-Fi (5GHz / 2.4GHz)** | ✅ 已适配 | `02_elish-pwr` + `03_WLAN_QCA6390` | `02_elish-pwr` 配置供电与 PCIe0 SMMU；`03_WLAN_QCA6390` 已内置专属 `bdwlan.elf` |
 | **电池电量计** | ✅ 已适配 | `04_elish-batt` | SPMI 读取 PM8150B Fuel Gauge 电量/电压/电流，支持 `root\wmi` |

@@ -3,7 +3,7 @@
 set SYSTEM_LOADER=1
 
 if "x%~1"=="x" call :OSInit
-call X:\Windows\System32\auto_elish.cmd
+if exist "X:\Windows\System32\auto_elish.cmd" if exist "X:\windows_oem_xiaomi_elish\Platform\Kona" call X:\Windows\System32\auto_elish.cmd
 call :UserLogon "%~1"
 call :PreShell "%~1"
 call :RunShell

@@ -1,0 +1,28 @@
+[Defines]
+  INF_VERSION    = 0x00010005
+  BASE_NAME      = BootVarShimDxe
+  FILE_GUID      = 8E2A4F10-5B3C-4D9A-9E12-656C69736801
+  MODULE_TYPE    = DXE_RUNTIME_DRIVER
+  VERSION_STRING = 1.0
+  ENTRY_POINT    = BootVarShimDxeEntry
+
+[Sources]
+  BootVarShimDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  UefiDriverEntryPoint
+  UefiBootServicesTableLib
+  UefiRuntimeServicesTableLib
+  BaseLib
+  BaseMemoryLib
+
+[Guids]
+  gEfiGlobalVariableGuid
+  gEfiEventExitBootServicesGuid
+  gEfiEventVirtualAddressChangeGuid
+
+[Depex]
+  gEfiVariableArchProtocolGuid AND gEfiVariableWriteArchProtocolGuid

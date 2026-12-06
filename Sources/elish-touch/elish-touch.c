@@ -99,8 +99,8 @@ typedef struct _DEV_CTX {
     UCHAR down[10]; USHORT lx[10], ly[10];   /* per-contact state: every contact that goes away gets a tip=0 report */
     ULONG hbLift;
     ULONG hbPolls, hbReads, hbFail, hbReports, hbDropped, hbTouch;
-    ULONG deadPolls, recoveries;      /* touch drop-out recovery (2026-11-28) */
-    LONGLONG lastRecover;
+    ULONG deadPolls, idleFfPolls, recoveries; /* touch drop-out recovery */
+    LONGLONG lastRecover, lastDropDiag;
     PVOID dispCb;
     volatile LONG dispWake;
 } DEV_CTX, *PDEV_CTX;
@@ -198,9 +198,14 @@ static NTSTATUS GeniXfer(PDEV_CTX c, const UCHAR *tx, UCHAR *rx, ULONG len)
             if (st & (M_RX_FIFO_WM | M_RX_FIFO_LAST)) wr(c, SE_GENI_M_IRQ_CLEAR, st & (M_RX_FIFO_WM | M_RX_FIFO_LAST));
         }
         if (st & M_TX_FIFO_WM) wr(c, SE_GENI_M_IRQ_CLEAR, M_TX_FIFO_WM);
-        if (st & M_CMD_ERR_MASK) { LOG("xfer error m_irq=%08X len=%lu", st, len); wr(c, SE_GENI_M_IRQ_CLEAR, st); return STATUS_IO_DEVICE_ERROR; }
+        if (st & M_CMD_ERR_MASK) {
+            LOG("xfer error m_irq=%08X len=%lu", st, len);
+            if (rd(c, GENI_STATUS) & 1u) { wr(c, SE_GENI_M_CMD_CTRL_REG, 1u << 2); KeStallExecutionProcessor(100); }
+            wr(c, SE_GENI_M_IRQ_CLEAR, 0xFFFFFFFF);
+            return STATUS_IO_DEVICE_ERROR;
+        }
         if ((st & M_CMD_DONE) && txw >= words && (!rx || got >= len)) { wr(c, SE_GENI_M_IRQ_CLEAR, 0xFFFFFFFF); return STATUS_SUCCESS; }
-        if (++spin > 2000000) break;
+        if (++spin > 500000) break;
         KeStallExecutionProcessor(1);
     }
     LOG("xfer timeout len=%lu txw=%lu got=%lu m_irq=%08X rx=%08X tx=%08X", len, txw, got,
@@ -529,12 +534,20 @@ VOID NtPoll(WDFTIMER t)
     ULONG i, n = 0;
     static ULONG rdfail;
     NTSTATUS rs;
-    if (!c->fwOk || !c->se) { LOG("poll: stopped (fwOk=%d se=%p)", c->fwOk, c->se); return; }
+    if (!c->se) { LOG("poll: stopped (se=%p)", c->se); DiagLog("poll stopped: se=NULL"); return; }
     c->hbPolls++;
+    if (!c->fwOk) {
+        LARGE_INTEGER now; KeQuerySystemTimePrecise(&now);
+        if (now.QuadPart - c->lastRecover > 30000000LL) {
+            c->lastRecover = now.QuadPart;
+            DiagLog("fwOk=0 retry -> BringUp");
+            BringUp(c);
+        }
+        goto rearm;
+    }
     if (InterlockedExchange(&c->dispWake, 0) != 0) {
         DiagLog("dispWake -> BringUp");
         BringUp(c);
-        if (!c->fwOk) c->fwOk = TRUE;
         goto rearm;
     }
     rs = NvtRead(c, EVENT_BUF_ADDR, d, POINT_DATA_LEN + PEN_DATA_LEN);
@@ -553,29 +566,43 @@ VOID NtPoll(WDFTIMER t)
         goto rearm;
     }
     c->hbReads++;
-    {   /* Drop-out recovery: the NT36532 is flash-less. If it resets (ESD, rail glitch) it loses its firmware and
-           the event buffer reads the 0x77 ESD/reset pattern. After ~1 s of that, re-download the
-           firmware (at most once every 10 s). */
-        ULONG k, e77 = 1, e00 = 1; LARGE_INTEGER now;
-        for (k = 0; k < 8; k++) { if (d[k] != 0x77) e77 = 0; if (d[k] != 0x00) e00 = 0; }
-        if (e77 || e00) c->deadPolls++; else c->deadPolls = 0;
+    {   /* Drop-out recovery: the NT36523/32 is flash-less. If it resets (ESD, rail glitch) it loses its firmware and
+           reads 0x77 / 0x00, or 0xFF with invalid FWINFO. Normal idle also reads 0xFF, so on sustained 0xFF (~3 s)
+           verify EV_FWINFO (ver ^ ~ver == 0xFF) before triggering BringUp. */
+        ULONG k, e77 = 1, e00 = 1, eFF = 1; BOOLEAN ffDead = FALSE; UCHAR fw[2] = { 0 }; NTSTATUS fwst = STATUS_SUCCESS;
+        LARGE_INTEGER now;
+        for (k = 0; k < 8; k++) {
+            if (d[k] != 0x77) e77 = 0;
+            if (d[k] != 0x00) e00 = 0;
+            if (d[k] != 0xFF) eFF = 0;
+        }
+        if (e77 || e00) { c->deadPolls++; c->idleFfPolls = 0; }
+        else if (eFF) {
+            c->deadPolls = 0; c->idleFfPolls++;
+            if (c->idleFfPolls >= 250) {
+                c->idleFfPolls = 0;
+                fwst = NvtRead(c, EVENT_BUF_ADDR | EV_FWINFO, fw, 2);
+                if (!NT_SUCCESS(fwst) || ((fw[0] ^ fw[1]) != 0xFF) || fw[0] == 0x00 || fw[0] == 0xFF) ffDead = TRUE;
+            }
+        } else { c->deadPolls = 0; c->idleFfPolls = 0; }
         KeQuerySystemTimePrecise(&now);
-        if (c->deadPolls >= 25 && now.QuadPart - c->lastRecover > 30000000LL) {
-            DiagLog(e77 ? "dead 0x77 -> BringUp" : "dead 0x00 -> BringUp");
-            c->lastRecover = now.QuadPart; c->recoveries++;
-            LOG("recover #%lu: controller not answering (%s for %lu polls) - re-downloading firmware",
-                c->recoveries, e77 ? "0x77" : "0x00", c->deadPolls);
+        if ((c->deadPolls >= 25 || ffDead) && now.QuadPart - c->lastRecover > 30000000LL) {
+            CHAR dm[96];
+            if (ffDead) RtlStringCbPrintfA(dm, sizeof(dm), "dead 0xFF (fw=%02X/%02X st=%08X) -> BringUp", fw[0], fw[1], fwst);
+            else RtlStringCbPrintfA(dm, sizeof(dm), e77 ? "dead 0x77 -> BringUp" : "dead 0x00 -> BringUp");
+            DiagLog(dm);
+            c->lastRecover = now.QuadPart; c->recoveries++; c->deadPolls = 0; c->idleFfPolls = 0;
+            LOG("recover #%lu: %s - re-downloading firmware", c->recoveries, dm);
             {                          /* release any finger the OS still thinks is down */
                 ULONG m = 0;
                 RtlZeroMemory(&rep, sizeof(rep)); rep.rid = RID_TOUCH;
                 for (k = 0; k < 10 && m < MAX_CONTACTS; k++)
                     if (c->down[k]) { rep.c[m].cid = (UCHAR)k; rep.c[m].x = c->lx[k]; rep.c[m].y = c->ly[k]; m++; c->down[k] = 0; }
-                if (m) { rep.count = (UCHAR)m; c->scan = (USHORT)(c->scan + (n ? 40 : 120)); rep.scan = c->scan; SendReport(c, &rep); }
+                if (m) { rep.count = (UCHAR)m; c->scan = (USHORT)(c->scan + 120); rep.scan = c->scan; SendReport(c, &rep); }
                 c->lastFingers = 0;
             }
             BringUp(c);
             LOG("recover #%lu: %s", c->recoveries, c->fwOk ? "firmware reloaded, polling resumes" : "FAILED (will retry)");
-            if (!c->fwOk) { c->fwOk = TRUE; c->deadPolls = 0; }   /* keep polling so a later retry can happen */
             goto rearm;
         }
     }
@@ -589,6 +616,10 @@ VOID NtPoll(WDFTIMER t)
                 d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
                 same77 ? " [ESD/reset pattern 0x77]" : "", sameFF ? " [all FF: idle]" : "", zero ? " [zeros]" : "");
             last = now;
+            if (c->hbDropped && now.QuadPart - c->lastDropDiag > 100000000LL) {
+                CHAR dm[96]; RtlStringCbPrintfA(dm, sizeof(dm), "readQ empty: dropped=%lu touches=%lu", c->hbDropped, c->hbTouch);
+                DiagLog(dm); c->lastDropDiag = now.QuadPart;
+            }
             c->hbPolls = c->hbReads = c->hbFail = c->hbTouch = c->hbReports = c->hbDropped = c->hbLift = 0;
         }
     }
@@ -730,6 +761,7 @@ NTSTATUS NtRelease(WDFDEVICE dev, WDFCMRESLIST xl)
 NTSTATUS NtD0Exit(WDFDEVICE dev, WDF_POWER_DEVICE_STATE target)
 {
     PDEV_CTX c = GetCtx(dev);
+    CHAR dm[48]; RtlStringCbPrintfA(dm, sizeof(dm), "D0Exit -> D%d", (int)target - 1); DiagLog(dm);
     LOG("D0 exit -> D%d (polling stops)", (int)target - 1);
     c->polling = FALSE;
     if (c->poll) WdfTimerStop(c->poll, TRUE);
@@ -804,10 +836,10 @@ static VOID BringUp(PDEV_CTX c)
 NTSTATUS NtD0Entry(WDFDEVICE dev, WDF_POWER_DEVICE_STATE prev)
 {
     PDEV_CTX c = GetCtx(dev);
+    CHAR dm[48]; RtlStringCbPrintfA(dm, sizeof(dm), "D0Entry (from D%d)", (int)prev - 1); DiagLog(dm);
     LOG("D0 entry (from D%d)", (int)prev - 1);
     if (!c->se) return STATUS_SUCCESS;
     BringUp(c);                        /* never fail start during bring-up */
-    if (!c->fwOk) return STATUS_SUCCESS;
     c->polling = TRUE;
     if (c->poll) WdfTimerStart(c->poll, WDF_REL_TIMEOUT_IN_MS(200));
     LOG("polling started - touch the screen (hb build)");
