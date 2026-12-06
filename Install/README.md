@@ -32,6 +32,81 @@ cd C:\Users\Administrator\Desktop\windows_oem_xiaomi_elish\Install
 
 ### 1. 准备并注入文件到 WinPE（`boot.wim`）
 
+* 推荐使用无内置驱动版本[WinPE](https://drive.google.com/drive/folders/1-k4LwTuVw48e3Es_CIKPNf68CA9HXYRb)
+* 可在这里下载[Windows 11 arm64](https://arkt-7.github.io/woawin/)安装镜像
+
+## Ubuntu（可选）
+* 确认你的`esp`分区挂载在`/boot`目录下，且剩余空间足够
+
+```bash
+# 创建 EFI 引导相关文件夹
+sudo mkdir -p /boot/EFI/Microsoft/Boot /boot/Boot /boot/sources
+```
+
+1. 下载本项目并解压到 `/root`目录下, 如：`/root/windows_oem_xiaomi_elish`
+
+2. 下载并解压提取[WinPE](https://drive.google.com/drive/folders/1-k4LwTuVw48e3Es_CIKPNf68CA9HXYRb)里`boot.wim`文件到 `/boot/sources` 目录下，如：`/boot/sources/boot.wim`
+
+```bash
+# 替换PE镜像启动脚本
+sudo wimlib-imagex update /boot/sources/boot.wim 1 --command="add /root/windows_oem_xiaomi_elish/Install/tools/startnet.cmd /Windows/System32/startnet.cmd"
+
+# 插入PE镜像注入驱动脚本
+sudo wimlib-imagex update /boot/sources/boot.wim 1 --command="add /root/windows_oem_xiaomi_elish/Install/tools/auto_elish.cmd /Windows/System32/auto_elish.cmd"
+
+# 删除PE镜像旧驱动目录
+sudo wimlib-imagex update /boot/sources/boot.wim 1 --command="delete --recursive /windows_oem_xiaomi_elish" 2>/dev/null
+
+# 插入PE镜像驱动目录
+sudo wimlib-imagex update /boot/sources/boot.wim 1 --command="add /root/windows_oem_xiaomi_elish /windows_oem_xiaomi_elish"
+```
+
+3. 下载[Windows 11 arm64](https://arkt-7.github.io/woawin/)安装镜像esd或wim镜像文件到`/root`目录下，如：`/root/win11.26300.9974.esd`
+
+* 确认平板的`win`分区路径，可执行 `fdisk -l /dev/sda` 查看，** 千万别搞错!千万别搞错!千万别搞错! **
+
+* 确认win11镜像内的系统版本索引，可执行 `sudo wimlib-imagex info /root/win1126h2.esd` 查看，标准镜像一般有多个版本包含
+
+4. 格式化win分区并释放Windows系统镜像
+```bash
+# 以 win11.26300.9974.esd 系统版本索引 2 为例、win 分区路径为 /dev/sda37
+
+# 确保分区未挂载状态
+sudo umount /dev/sda37 2>/dev/null
+
+# 格式化 /dev/sda37 分区为NTFS格式，并命名为 Windows
+sudo mkfs.ntfs -f -L Windows /dev/sda37
+
+# 释放 win11.26300.9974.esd 镜像中索引 2 的系统版本到 /dev/sda37 分区
+sudo wimlib-imagex apply /root/win11.26300.9974.esd 2 /dev/sda37
+```
+
+5. 创建系统引导
+```bash
+# 创建挂载目录
+sudo mkdir -p /mnt/win
+
+# 确保目录未被挂载
+sudo umount /mnt/win 2>/dev/null || true
+
+# 修复ntfs分区
+sudo ntfsfix -d /dev/sda37
+
+# 挂载 /dev/sda37 Windows系统分区到 /mnt/win 目录
+sudo mount -t ntfs-3g /dev/sda37 /mnt/win || sudo mount -t ntfs3 /dev/sda37 /mnt/win
+
+# 创建WinPE系统引导并卸载Windows系统分区
+sudo cp -rf /mnt/win/Windows/Boot/EFI/bootmgfw.efi /boot/EFI/Microsoft/Boot/bootmgfw.efi
+sudo cp -rf /mnt/win/Windows/Boot/DVD/EFI/BCD /boot/EFI/Microsoft/Boot/BCD
+sudo cp -rf /mnt/win/Windows/Boot/DVD/EFI/boot.sdi /boot/Boot/boot.sdi
+sudo cp -rf /mnt/win/Windows/Boot/EFI/zh-CN /boot/EFI/Microsoft/Boot/ 2>/dev/null
+sync
+sudo umount /mnt/win 2>/dev/null
+```
+
+6. 重启系统，选择Windows 11引导，会自动开始进入WinPE系统，执行自动注入驱动，并修复下次引导进Windows系统分区
+
+## Windows（可选）
 在工作机以**管理员身份**打开 PowerShell / CMD（假设工作机上 `boot.wim` 位于 `D:\PE\boot.wim`，挂载目录为 `D:\PE\mount`）：
 
 ```bat
@@ -68,18 +143,6 @@ dism /Unmount-Wim /MountDir:D:\PE\mount /Commit
 重启后，系统会通过 `unattend.xml` 自动跳过联网验证并登录内置 `Administrator` 进入桌面；随后会自动弹出命令行运行 `C:\windows_oem_xiaomi_elish\Install\install-all.ps1 -AutoRebootSeconds 60` 安装全部剩余驱动，安装完成后给出 **60 秒倒计时自动重启**（期间按任意键或 `Ctrl+C` 可取消）。
 
 ---
-
-## 第四部分：平板端一键安装全部剩余驱动（防中途强行重启）
-
-进入 Windows 11 桌面后，通过远程桌面或本地终端在平板管理员 PowerShell 中运行：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File "\\tsclient\C\Users\Administrator\Desktop\windows_oem_xiaomi_elish\Install\install-all.ps1"
-```
-
-- 脚本会依次完成：导入 `ElishTestDriverCert.cer` -> 复制固件 -> 按 `01..16` 安装 `Kona` 驱动 -> 按 `02..14` 安装小米平板 5 Pro 专属驱动（含 `03_WLAN_QCA6390`） -> 创建 `ROOT\ELISH_GPS` -> 注册 `11_elish-otg` -> 创建 `ROOT\ELISH_TORCH` -> 注册音频修复任务。
-- **防无限重启机制**：安装过程中若遇到需要重启的驱动（如 `01_elish-pep` 或其他需重启生效的驱动），脚本会推迟重启并继续安装全部剩余驱动，直到所有驱动都安装完毕后再在末尾统一提示重启一次。
-- 如仅想将驱动写入 DriverStore 而不立即触发设备重启，可追加 `-StageOnly` 参数，全部完成后重启一次即可生效。
 
 ### Wi-Fi 固定 MAC 地址设置（可选）
 
