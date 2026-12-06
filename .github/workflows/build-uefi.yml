@@ -61,6 +61,7 @@ jobs:
             git \
             gnupg \
             lld \
+            llvm \
             locales \
             mono-devel \
             nasm \
@@ -69,6 +70,7 @@ jobs:
             python3-pip \
             python3-venv \
             uuid-dev
+          command -v llvm-objcopy
           python3 -m pip install --break-system-packages -r pip-requirements.txt
 
       - name: Build UEFI and Android boot image
