@@ -5,7 +5,7 @@ Signature   = "$WINDOWS NT$"
 Class       = System
 ClassGuid   = {4D36E97D-E325-11CE-BFC1-08002BE10318}
 Provider    = %MfgName%
-DriverVer = 12/07/2026,18.46.11.370
+DriverVer = 12/07/2026,21.56.45.54
 CatalogFile = elish-sensors.cat
 PnpLockdown = 1
 

@@ -17,7 +17,6 @@ windows_oem_xiaomi_elish/
 │   ├── Drivers/                           # 01–13 按优先级排列的驱动包（含 03_WLAN_QCA6390 与 ElishTestDriverCert.cer）
 │   ├── Extensions/
 │   │   ├── Firmware/System32_drivers/     # 已配套 ADSP/SLPI/CS35L41/QCA6390_BT/NT36523 原厂固件
-│   │   ├── Firmware/persist_sensors/      # 传感器出厂校准数据 (sns_reg.conf) 存放目录
 │   │   └── Scripts/                       # 背光控制、OTG 控制、GPS 开关与测试、手电筒控制脚本
 │   └── Kona/                              # 01–16 高通 SM8250 通用平台驱动
 └── Install/
@@ -38,7 +37,7 @@ windows_oem_xiaomi_elish/
 | **高通平台电源管理 (PEP)** | ✅ 已适配 | `01_elish-pep` (`ACPI\QCOM2519`, `QcPep8250`) | QualcommPEP SM8250 预编译包（每次构建自动重签名） |
 | **蓝牙 (Bluetooth)** | ✅ 已适配 | `02_elish-pwr` + `htbtfw20.tlv` | 驱动接管 QUP0 SE6 GENI UART (`0x00998000`) 并挂载 `BthMini` 总线 |
 | **Wi-Fi (5GHz / 2.4GHz)** | ✅ 已适配 | `02_elish-pwr` + `03_WLAN_QCA6390` | `02_elish-pwr` 配置供电与 PCIe0 SMMU；`03_WLAN_QCA6390` 已内置专属 `bdwlan.elf` |
-| **电池电量计** | ✅ 已适配 | `04_elish-batt` | SPMI 读取 PM8150B Fuel Gauge 电量/电压/电流，支持 `root\wmi` |
+| **电池电量计与快充** | ✅ 已适配 | `04_elish-batt` + `elish-batt.ps1` | SPMI 读取 PM8150B 电量/电压/电流，支持 15W–18W SMB5 快充与温控降流 |
 | **屏幕背光** | ✅ 已适配 | `05_elish-backlight` + `elish-brightness.ps1` | QUP I2C 控制 KTZ8866 (`0x11`)，支持 `\\.\ElishBacklight` 动态调光与托盘滑块 |
 | **触控屏 (250Hz)** | ✅ 已适配 | `06_elish-touch` | QUP0 SE4 GENI SPI (`0x00990000`) 轮询读取 NT36523 并上报 HID（含看门狗内存固件缓存重刷） |
 | **官方磁吸键盘与触控板** | 🔄 调试中 | `07_elish-keyboard` | `MI_02`/`MI_03` 持续 IN 轮询 + 32B MCU 查询（6.65s 总线断连待查 ACPI/USB 电源） |

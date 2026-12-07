@@ -17,6 +17,8 @@
 #define SPMI_CORE_SZ  0x1100
 #define SPMI_OBS      0x0e600000ull
 #define SPMI_OBS_SZ   0x10000
+#define SPMI_CHNLS_PA 0x0c600000ull
+#define SPMI_CHN_SZ   0x10000u
 
 #define DESIGN_MWH    34300     /* energy-full-design 34.3 Wh (elish-mainline dts) */
 #define DESIGN_MV     3870      /* nominal */
@@ -25,7 +27,8 @@
 typedef struct _BATT_CTX {
     WDFDEVICE dev;
     PVOID     classHandle;
-    PUCHAR    core, obs;
+    PUCHAR    core, obs, chnChgr, chnUsbin;
+    ULONG     fastChargeMode, lastIclMa, lastFccMa;
     WDFTIMER  timer;
     WDFSPINLOCK lock;
     ULONG     tag;
@@ -85,6 +88,85 @@ static NTSTATUS SpmiRead(PBATT_CTX c, UCHAR sid, USHORT addr, UCHAR *buf, ULONG 
     d = RR(c->obs, off + 0x18);
     for (i = 0; i < len; i++) buf[i] = (UCHAR)(d >> (8 * i));
     return STATUS_SUCCESS;
+}
+
+
+static NTSTATUS SpmiWrite1(PBATT_CTX c, PUCHAR chn, USHORT addr, UCHAR val)
+{
+    ULONG st = 0, t;
+    if (!chn) return STATUS_NOT_FOUND;
+    RW(chn, 0x10, (ULONG)val);
+    RW(chn, 0x00, (0u << 27) | ((addr & 0xFFu) << 4));
+    for (t = 0; t < 1000; t++) { st = RR(chn, 0x08); if (st) break; KeStallExecutionProcessor(1); }
+    if (!(st & 1) || (st & 0xE)) return STATUS_IO_DEVICE_ERROR;
+    return STATUS_SUCCESS;
+}
+
+static ULONG ReadFastChargeReg(VOID)
+{
+    UNICODE_STRING kp, vn; OBJECT_ATTRIBUTES oa; HANDLE h = NULL;
+    UCHAR buf[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG)];
+    ULONG len = 0, mode = 1; /* default: 1 = safe 15W (3000mA) */
+    RtlInitUnicodeString(&kp, L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\elishbatt\\Parameters");
+    InitializeObjectAttributes(&oa, &kp, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (NT_SUCCESS(ZwOpenKey(&h, KEY_READ, &oa))) {
+        RtlInitUnicodeString(&vn, L"FastCharge");
+        if (NT_SUCCESS(ZwQueryValueKey(h, &vn, KeyValuePartialInformation, buf, sizeof(buf), &len))) {
+            PKEY_VALUE_PARTIAL_INFORMATION info = (PKEY_VALUE_PARTIAL_INFORMATION)buf;
+            if (info->Type == REG_DWORD && info->DataLength == sizeof(ULONG)) mode = *(PULONG)info->Data;
+        }
+        ZwClose(h);
+    }
+    return mode;
+}
+
+static VOID UpdateFastCharge(PBATT_CTX c, const BATT_SAMPLE *s)
+{
+    UCHAR apsd = 0, iclSts = 0, typec = 0, iclCfg = 0, fccCfg = 0;
+    ULONG targetIcl = 1500, targetFcc = 1500;
+    if (!c->chnChgr || !c->chnUsbin) {
+        if (s->online && c->lastIclMa == 0) {
+            c->lastIclMa = 1;
+            LOG("fastchg skipped: chnChgr=%p chnUsbin=%p", c->chnChgr, c->chnUsbin);
+        }
+        return;
+    }
+    if (!s->online || c->fastChargeMode == 0) {
+        c->lastIclMa = 0; c->lastFccMa = 0;
+        return;
+    }
+    WdfSpinLockAcquire(c->lock);
+    if (NT_SUCCESS(SpmiRead(c, 2, 0x1307, &apsd, 1))) {
+        (VOID)SpmiRead(c, 2, 0x1308, &iclSts, 1);
+        (VOID)SpmiRead(c, 2, 0x1506, &typec, 1);
+        if ((apsd & 0x7Cu) || (typec & 0x06u) || c->fastChargeMode >= 2) { /* CDP/DCP/FLOAT/QC, Type-C Rp>=1.5A, or explicit 18W wall-charger mode */
+            targetIcl = 3000;
+            targetFcc = (c->fastChargeMode >= 2) ? 3500 : 3000;
+            if (s->tempDeciC > 430 || s->tempDeciC < 50) {
+                targetIcl = 1500; targetFcc = 1500;
+            } else if (s->tempDeciC > 400) {
+                targetIcl = 2000; targetFcc = 2000;
+            }
+        }
+        if (targetIcl != c->lastIclMa || targetFcc != c->lastFccMa) {
+            UCHAR iclVal = (UCHAR)(targetIcl / 50u);
+            UCHAR fccVal = (UCHAR)(targetFcc / 50u);
+            NTSTATUS st1 = SpmiWrite1(c, c->chnUsbin, 0x1370, iclVal);
+            NTSTATUS st2 = SpmiWrite1(c, c->chnUsbin, 0x1342, (targetIcl > 1500) ? 0x01 : 0x00);
+            NTSTATUS st3 = SpmiWrite1(c, c->chnChgr, 0x1061, fccVal);
+            (VOID)SpmiRead(c, 2, 0x1370, &iclCfg, 1);
+            (VOID)SpmiRead(c, 2, 0x1061, &fccCfg, 1);
+            (VOID)SpmiRead(c, 2, 0x1308, &iclSts, 1);
+            c->lastIclMa = targetIcl;
+            c->lastFccMa = targetFcc;
+            WdfSpinLockRelease(c->lock);
+            LOG("fastchg apsd=0x%02X typec=0x%02X icl_sts=%lumA cfg=%u/%u temp=%ld.%ldC -> target=%lu/%lumA (st=%08X/%08X/%08X)",
+                apsd, typec, (ULONG)iclSts * 50u, iclCfg * 50u, fccCfg * 50u,
+                s->tempDeciC / 10, s->tempDeciC % 10, targetIcl, targetFcc, st1, st2, st3);
+            return;
+        }
+    }
+    WdfSpinLockRelease(c->lock);
 }
 
 static VOID Sample(PBATT_CTX c, BATT_SAMPLE *s)
@@ -269,6 +351,9 @@ VOID BattIfWork(WDFWORKITEM w)
 VOID BattTimer(WDFTIMER t)
 {
     PBATT_CTX c = BattCtx(WdfTimerGetParentObject(t));
+    BATT_SAMPLE s;
+    Sample(c, &s);
+    UpdateFastCharge(c, &s);
     if (c->classHandle) BatteryClassStatusNotify(c->classHandle);
     if (c->ticks++ == 0 && c->ifWork) WdfWorkItemEnqueue(c->ifWork);   /* ~2 s after start */
 }
@@ -299,11 +384,18 @@ NTSTATUS BattPrepare(WDFDEVICE dev, WDFCMRESLIST raw, WDFCMRESLIST xlat)
     if (!c->core) c->core = MapPhys(SPMI_CORE, SPMI_CORE_SZ);
     if (!c->obs)  c->obs  = MapPhys(SPMI_OBS, SPMI_OBS_SZ);
     if (!c->core || !c->obs) { LOG("map failed"); return STATUS_INSUFFICIENT_RESOURCES; }
+    c->fastChargeMode = ReadFastChargeReg();
+    {
+        LONG apChgr = SpmiApid(c, 0x0210), apUsb = SpmiApid(c, 0x0213);
+        if (apChgr >= 0 && !c->chnChgr)  c->chnChgr  = MapPhys(SPMI_CHNLS_PA + 0x10000ull * (ULONG)apChgr, SPMI_CHN_SZ);
+        if (apUsb >= 0  && !c->chnUsbin) c->chnUsbin = MapPhys(SPMI_CHNLS_PA + 0x10000ull * (ULONG)apUsb, SPMI_CHN_SZ);
+    }
     LOG("spmi arb version %08X (kdquick)", RR(c->core, 0));
     Sample(c, &s);
     LOG("ok=%u soc=%lu.%lu%% %lu mV %ld mA %ld.%ld C online=%u chg=%u", s.ok, s.socPermille / 10, s.socPermille % 10,
         s.mV, s.mA, s.tempDeciC / 10, s.tempDeciC % 10, s.online, s.chgState);
     if (!s.ok) LOG("first SOC read failed - starting anyway, later polls will update");
+    UpdateFastCharge(c, &s);
     c->tag = 1;
     if (!c->classHandle) {
         RtlZeroMemory(&mi, sizeof(mi));
@@ -334,7 +426,9 @@ NTSTATUS BattRelease(WDFDEVICE dev, WDFCMRESLIST xlat)
     WdfTimerStop(c->timer, TRUE);
     if (c->classHandle) { BatteryClassUnload(c->classHandle); c->classHandle = NULL; }
     if (c->core) { MmUnmapIoSpace(c->core, SPMI_CORE_SZ); c->core = NULL; }
-    if (c->obs)  { MmUnmapIoSpace(c->obs, SPMI_OBS_SZ); c->obs = NULL; }
+    if (c->obs)      { MmUnmapIoSpace(c->obs, SPMI_OBS_SZ); c->obs = NULL; }
+    if (c->chnChgr)  { MmUnmapIoSpace(c->chnChgr, SPMI_CHN_SZ); c->chnChgr = NULL; }
+    if (c->chnUsbin) { MmUnmapIoSpace(c->chnUsbin, SPMI_CHN_SZ); c->chnUsbin = NULL; }
     return STATUS_SUCCESS;
 }
 
