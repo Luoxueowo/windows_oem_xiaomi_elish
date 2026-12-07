@@ -14,9 +14,9 @@
   - `cs35l41-dsp1-spk-prot.wmfw` 及 8 颗功放对应的 `.bin` 校准文件
 
 ## 3. 实现原理
-1. **ADSP 启动**：通过 ARM64 `SMC #0` 调用 `PAS_INIT_IMAGE (0x201)`、`PAS_MEM_SETUP (0x202)`、`PAS_AUTH_AND_RESET (0x205)` 完成签名校验与复位释放，并通过 RPMh/QMP 等待 ADSP 进入 `DSP_READY` 状态。
+1. **ADSP 启动与冷启动自动重试**：通过 ARM64 `SMC #0` 调用 `PAS_INIT_IMAGE (0x201)`、`PAS_MEM_SETUP (0x202)`、`PAS_AUTH_AND_RESET (0x205)` 完成签名校验与复位释放，并通过 RPMh/QMP 等待 ADSP 进入 `DSP_READY` 状态；若首次开机出现 `AFE I2S cfg TIMEOUT`，驱动会自动执行 1 次 ADSP 冷启动重试恢复。
 2. **GLINK / APR 建链**：在 SMEM 共享内存分区中与 ADSP 建立 `apr_audio_svc` 通道，开启 `LPASS` 电源投票与 `MI2S2` MCLK/SCLK。
-3. **8× CS35L41 初始化**：读取每颗功放的 OTP map，加载保护固件与调音参数，配置 `ASPRX1 -> DAC` 直通播放通路。
+3. **8× CS35L41 快速初始化**：读取每颗功放的 OTP map，加载保护固件与调音参数，采用快速初始化配置 `ASPRX1 -> DAC` 直通播放通路（`Analog=20 DRE=1`）。
 4. **WaveRT 接口**：注册 PortCls WaveRT + Topology 迷你端口驱动，通过 DMA 环形缓冲区向 ADSP AFE 周期性提交 PCM 音频帧。
 
 ## 4. 日志路径与调试方法
@@ -27,8 +27,12 @@
   ```
 
 ## 5. 已知问题与注意事项
-- **冷启动无声问题**：部分冷启动场景下，ADSP 或 CS35L41 在首次开机时可能尚未完全就绪；通过执行 `Platform\Extensions\Scripts\install-audio-fix-task.ps1` 注册 `SYSTEM` 权限的 `ElishAudioFix` 登录后后台静默重启设备节点任务（`pnputil /restart-device ACPI\ELIS0005\0`）即可自动恢复，且无命令行弹窗。
-- **麦克风未启用**：当前仅包含 8 扬声器外放；内置 `VA_MACRO` DMIC 麦克风因 `AFE START` 返回 `ADSP_ENOTREADY` 暂未包含。
+- **冷启动自动重试与快速初始化**：驱动内置 1 次 ADSP 冷启动自动重试（恢复首次 `AFE I2S cfg TIMEOUT`）及 8× CS35L41 快速初始化（`Analog=20 DRE=1`），已无需依赖开机计划任务重启声卡；正常构建已关闭冗余调试日志（`ELISH_DEBUG_LOG 0`）。
+- **清理旧版计划任务**：若此前运行过旧版安装脚本创建了 `ElishAudioFix` 计划任务，建议手动删除以避免开机重复重启声卡：
+  ```powershell
+  Unregister-ScheduledTask -TaskName "ElishAudioFix" -Confirm:$false
+  ```
+- **麦克风进度保留（默认关闭）**：代码已包含 `WaveRT` 录音端点、`WCD9380` / `swr2(TX)` 枚举与 `TX_CODEC_DMA_TX_0 (0xB021)` 实时采帧骨架（已验证 `ASM_EVT_RD_DONE_V2` 连续返回），因 `WCD9380` 模拟前端无真机 `regmap` 参照导致采样峰值为 `0`，当前在 `elish_sound.c` 中以 `#define ELISH_MIC_BRINGUP 0` 暂缓，后续可通过改为 `1` 继续调试。
 
 ## 6. 在源码目录编译并签名
 ```powershell

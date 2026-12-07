@@ -87,6 +87,7 @@ static u32 be32(const u8 *p)
     return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | (u32)p[3];
 }
 
+
 static void i2c_line(u32 pin, BOOLEAN release)
 {
     pin_wr_io(pin, 0);
@@ -132,35 +133,35 @@ static void i2c_start(u8 bus)
     u32 sda = g_i2c_bus[bus].sda, scl = g_i2c_bus[bus].scl;
     i2c_line(sda, TRUE);
     i2c_line(scl, TRUE);
-    elish_spin_us(5);
+    elish_spin_us(1);
     i2c_line(sda, FALSE);
-    elish_spin_us(5);
+    elish_spin_us(1);
     i2c_line(scl, FALSE);
-    elish_spin_us(5);
+    elish_spin_us(1);
 }
 
 static void i2c_stop(u8 bus)
 {
     u32 sda = g_i2c_bus[bus].sda, scl = g_i2c_bus[bus].scl;
     i2c_line(sda, FALSE);
-    elish_spin_us(5);
+    elish_spin_us(1);
     i2c_line(scl, TRUE);
-    elish_spin_us(5);
+    elish_spin_us(1);
     i2c_line(sda, TRUE);
-    elish_spin_us(5);
+    elish_spin_us(1);
 }
 
 static BOOLEAN i2c_bit(u8 bus, BOOLEAN out)
 {
     u32 sda = g_i2c_bus[bus].sda, scl = g_i2c_bus[bus].scl;
     i2c_line(sda, out);
-    elish_spin_us(5);
+    elish_dsb();
     i2c_line(scl, TRUE);
-    for (u32 t = 0; t < 200 && !i2c_level(scl); t++) elish_spin_us(5);
+    for (u32 t = 0; t < 200 && !i2c_level(scl); t++) elish_dsb();
     if (!i2c_level(scl)) return FALSE;
-    elish_spin_us(5);
+    elish_dsb();
     i2c_line(scl, FALSE);
-    elish_spin_us(5);
+    elish_dsb();
     return TRUE;
 }
 
@@ -171,14 +172,14 @@ static BOOLEAN i2c_tx(u8 bus, u8 byte)
         if (!i2c_bit(bus, ((byte >> b) & 1) != 0)) return FALSE;
     }
     i2c_line(sda, TRUE);
-    elish_spin_us(5);
+    elish_dsb();
     i2c_line(scl, TRUE);
-    for (u32 t = 0; t < 200 && !i2c_level(scl); t++) elish_spin_us(5);
+    for (u32 t = 0; t < 200 && !i2c_level(scl); t++) elish_dsb();
     if (!i2c_level(scl)) return FALSE;
     BOOLEAN ack = !i2c_level(sda);
-    elish_spin_us(5);
+    elish_dsb();
     i2c_line(scl, FALSE);
-    elish_spin_us(5);
+    elish_dsb();
     return ack;
 }
 
@@ -188,14 +189,14 @@ static BOOLEAN i2c_rx(u8 bus, u8 *byte, BOOLEAN ack)
     u8 v = 0;
     i2c_line(sda, TRUE);
     for (int b = 7; b >= 0; b--) {
-        elish_spin_us(5);
+        elish_dsb();
         i2c_line(scl, TRUE);
-        for (u32 t = 0; t < 200 && !i2c_level(scl); t++) elish_spin_us(5);
+        for (u32 t = 0; t < 200 && !i2c_level(scl); t++) elish_dsb();
         if (!i2c_level(scl)) return FALSE;
         if (i2c_level(sda)) v |= (u8)(1u << b);
-        elish_spin_us(5);
+        elish_dsb();
         i2c_line(scl, FALSE);
-        elish_spin_us(5);
+        elish_dsb();
     }
     *byte = v;
     return i2c_bit(bus, !ack);
@@ -349,10 +350,9 @@ static BOOLEAN cs_mailbox(u32 idx, u32 cmd, u32 expected)
     return ack && st == expected;
 }
 
-static BOOLEAN cs_preload(u32 idx)
+static BOOLEAN cs_preload(u32 idx, const u8 *fw, u32 fw_sz)
 {
-    u32 fw_sz = 0, cf_sz = 0;
-    u8 *fw = elish_load_fw("cs35l41-dsp1-spk-prot.wmfw", &fw_sz);
+    u32 cf_sz = 0;
     char cf_name[64];
     const char *n = g_amps[idx].name;
     cf_name[0] = 'c'; cf_name[1] = 's'; cf_name[2] = '3'; cf_name[3] = '5';
@@ -412,7 +412,6 @@ static BOOLEAN cs_preload(u32 idx)
     }
     ok = TRUE;
 out:
-    elish_free_fw(fw);
     elish_free_fw(cf);
     return ok;
 }
@@ -481,7 +480,7 @@ static BOOLEAN cs_dsp_boot(u32 idx)
     /* Direct ASPRX1 -> DACPCM1 path (0x4c50 = 0x08) when Halo v3 algo XM base is not used */
     if (!cs_write(idx, 0x4c50, 0x08) || !cs_write(idx, 0x4c54, 0x00) ||
         !cs_write(idx, 0x4c58, 0x00) || !cs_write(idx, 0x4c5c, 0x00)) return FALSE;
-    elish_log("cs35l41: %s configured ASPRX1 -> DAC direct path\n", g_amps[idx].name);
+    // elish_log("cs35l41: %s configured ASPRX1 -> DAC direct path\n", g_amps[idx].name);
     return TRUE;
 }
 
@@ -543,21 +542,27 @@ BOOLEAN elish_speaker_prepare(void)
     }
     elish_sleep_ms(10);
 
-    for (u32 i = 0; i < ELISH_NUM_AMPS; i++) {
-        u32 id = 0, rev = 0;
-        if (!cs_read(i, 0, &id) || id != ELISH_CS35L41_ID ||
-            !cs_read(i, 4, &rev) || rev != 0xb2 ||
-            !cs_board_setup(i) || !cs_preload(i) || !cs_dsp_boot(i)) {
-            elish_log("cs35l41: %s (bus=%u addr=0x%x rst=%u) prepare failed (id=0x%x rev=0x%x)\n",
-                      g_amps[i].name, g_amps[i].bus, g_amps[i].addr, g_amps[i].rst_pin, id, rev);
-            elish_speaker_shutdown();
-            return FALSE;
+    {
+        u32 fw_sz = 0;
+        u8 *fw = elish_load_fw("cs35l41-dsp1-spk-prot.wmfw", &fw_sz);
+        for (u32 i = 0; i < ELISH_NUM_AMPS; i++) {
+            u32 id = 0, rev = 0;
+            if (!cs_read(i, 0, &id) || id != ELISH_CS35L41_ID ||
+                !cs_read(i, 4, &rev) || rev != 0xb2 ||
+                !cs_board_setup(i) || !cs_preload(i, fw, fw_sz) || !cs_dsp_boot(i)) {
+                elish_log("cs35l41: %s (bus=%u addr=0x%x rst=%u) prepare failed (id=0x%x rev=0x%x)\n",
+                          g_amps[i].name, g_amps[i].bus, g_amps[i].addr, g_amps[i].rst_pin, id, rev);
+                elish_free_fw(fw);
+                elish_speaker_shutdown();
+                return FALSE;
+            }
         }
+        elish_free_fw(fw);
     }
     g_output_on = FALSE;
     g_reset_asserted = FALSE;
     g_output_ready = TRUE;
-    elish_log("cs35l41: all 8 amps prepared and protected\n");
+    // elish_log("cs35l41: all 8 amps prepared and protected\n");
     return TRUE;
 }
 
@@ -569,7 +574,7 @@ BOOLEAN elish_speaker_start(void)
         if (!cs_update(i, 0x2024, 0x10, 0x10) ||
             !cs_write(i, 0x6000, 0x2004) ||
             !cs_write(i, 0x4c00, 0x08) || /* DACPCM1_INPUT = ASPRX1 (0x08) */
-            !cs_update(i, 0x6c04, 0x3e0, 18u << 5) ||
+            !cs_update(i, 0x6c04, 0x3e0, 20u << 5) ||
             !cs_update(i, 0x201c, 0x100010, 0x100010) ||
             !cs_write(i, 0x10010, 0xffffffffu) ||
             !cs_write(i, 0x40, 0x55) || !cs_write(i, 0x40, 0xaa) ||
@@ -591,8 +596,10 @@ BOOLEAN elish_speaker_start(void)
         cs_read(0, 0x2014, &r2014); cs_read(0, 0x2018, &r2018); cs_read(0, 0x2c04, &r2c04);
         cs_read(0, 0x4800, &r4800); cs_read(0, 0x4c00, &r4c00); cs_read(0, 0x6000, &r6000);
         cs_read(0, 0x10010, &r10010);
-        elish_log("cs35l41: all 8 amps started (brh 2014=%x 2018=%x 2c04=%x 4800=%x 4c00=%x 6000=%x irq=%x)\n",
+        #if 0
+        elish_log("cs35l41: all 8 amps started [Analog=20 DRE=1] (brh 2014=%x 2018=%x 2c04=%x 4800=%x 4c00=%x 6000=%x irq=%x)\n",
                   r2014, r2018, r2c04, r4800, r4c00, r6000, r10010);
+        #endif
     }
     return TRUE;
 fail:

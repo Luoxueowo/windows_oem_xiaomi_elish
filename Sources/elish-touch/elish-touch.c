@@ -103,6 +103,8 @@ typedef struct _DEV_CTX {
     LONGLONG lastRecover, lastDropDiag;
     PVOID dispCb;
     volatile LONG dispWake;
+    UCHAR *fwCache;
+    ULONG fwCacheLen;
 } DEV_CTX, *PDEV_CTX;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(DEV_CTX, GetCtx)
 static VOID BringUp(PDEV_CTX c);
@@ -404,7 +406,7 @@ static NTSTATUS LoadFile(PCWSTR path, UCHAR **buf, ULONG *len)
     if (NT_SUCCESS(st) && (fsi.EndOfFile.QuadPart < 0x1000 || fsi.EndOfFile.QuadPart > 0x100000)) st = STATUS_INVALID_IMAGE_FORMAT;
     if (NT_SUCCESS(st)) {
         *len = fsi.EndOfFile.LowPart;
-        *buf = (UCHAR *)ExAllocatePool2(POOL_FLAG_PAGED, *len, 'WF36');
+        *buf = (UCHAR *)ExAllocatePool2(POOL_FLAG_NON_PAGED, *len, 'WF36');
         if (!*buf) st = STATUS_INSUFFICIENT_RESOURCES;
         else {
             st = ZwReadFile(h, NULL, NULL, NULL, &io, *buf, *len, NULL, NULL);
@@ -752,6 +754,7 @@ NTSTATUS NtRelease(WDFDEVICE dev, WDFCMRESLIST xl)
     if (c->dispCb) { PoUnregisterPowerSettingCallback(c->dispCb); c->dispCb = NULL; }
     c->polling = FALSE;
     if (c->poll) WdfTimerStop(c->poll, TRUE);
+    if (c->fwCache) { ExFreePool(c->fwCache); c->fwCache = NULL; c->fwCacheLen = 0; }
     if (c->se) { MmUnmapIoSpace(c->se, c->seLen); c->se = NULL; }
     return STATUS_SUCCESS;
 }
@@ -807,16 +810,28 @@ static VOID BringUp(PDEV_CTX c)
     LOG("chip id @03F30E st=%08X: %02X %02X %02X %02X %02X %02X %02X", st, b[0], b[1], b[2], b[3], b[4], b[5], b[6]);
     /* Log chip ID for diagnostics; proceed to firmware download & CRC check */
 
-    for (i = 0; i < RTL_NUMBER_OF(files) && !c->fwOk; i++) {
-        UCHAR *fw = NULL; ULONG len = 0;
-        st = LoadFile(files[i], &fw, &len);
-        LOG("firmware %ws st=%08X len=%lu", files[i], st, len);
-        if (!NT_SUCCESS(st)) continue;
-        st = Download(c, fw, len);
-        ExFreePool(fw);
-        { CHAR msg[96]; RtlStringCbPrintfA(msg, sizeof(msg), "fw[%lu] len=%lu dl=%08X", i, len, st); DiagLog(msg); }
-        LOG("download %ws -> %08X", files[i], st);
+    if (c->fwCache && c->fwCacheLen) {
+        st = Download(c, c->fwCache, c->fwCacheLen);
+        { CHAR msg[96]; RtlStringCbPrintfA(msg, sizeof(msg), "fw[mem] len=%lu dl=%08X", c->fwCacheLen, st); DiagLog(msg); }
+        LOG("download from RAM cache len=%lu -> %08X", c->fwCacheLen, st);
         if (NT_SUCCESS(st)) c->fwOk = TRUE;
+    } else {
+        for (i = 0; i < RTL_NUMBER_OF(files) && !c->fwOk; i++) {
+            UCHAR *fw = NULL; ULONG len = 0;
+            st = LoadFile(files[i], &fw, &len);
+            LOG("firmware %ws st=%08X len=%lu", files[i], st, len);
+            if (!NT_SUCCESS(st)) continue;
+            st = Download(c, fw, len);
+            { CHAR msg[96]; RtlStringCbPrintfA(msg, sizeof(msg), "fw[%lu] len=%lu dl=%08X", i, len, st); DiagLog(msg); }
+            LOG("download %ws -> %08X", files[i], st);
+            if (NT_SUCCESS(st)) {
+                c->fwOk = TRUE;
+                c->fwCache = fw;
+                c->fwCacheLen = len;
+            } else {
+                ExFreePool(fw);
+            }
+        }
     }
     if (!c->fwOk) return;
 

@@ -6,7 +6,7 @@ Signature   = "$Windows NT$"
 Class       = HIDClass
 ClassGuid   = {745a17a0-74d3-11d0-b6fe-00a0c90f57da}
 Provider    = %ProviderName%
-DriverVer = 12/06/2026,21.47.15.532
+DriverVer = 12/07/2026,18.46.0.917
 CatalogFile = elish-keyboard.cat
 PnpLockdown = 1
 
@@ -23,7 +23,10 @@ elish-keyboard.sys = 1,,
 %ProviderName% = Standard, NTARM64.10.0...16299
 
 [Standard.NTARM64.10.0...16299]
+%DeviceDesc% = elish-keyboard, USB\VID_3206&PID_3FFC&MI_00
 %DeviceDesc% = elish-keyboard, USB\VID_3206&PID_3FFC&MI_01
+%DeviceDesc% = elish-keyboard, USB\VID_3206&PID_3FFC&MI_02
+%DeviceDesc% = elish-keyboard, USB\VID_3206&PID_3FFC&MI_03
 
 [elish-keyboard.NT]
 Include   = input.inf
@@ -35,6 +38,8 @@ elish-keyboard.sys
 
 [elish-keyboard.NT.HW.AddReg]
 HKR,, "LowerFilters", 0x00010008, "elish-keyboard"
+HKR,, "SelectiveSuspendEnabled", 0x00010001, 0
+HKR,, "EnhancedPowerManagementEnabled", 0x00010001, 0
 
 [elish-keyboard.NT.HW]
 Include = input.inf
@@ -64,3 +69,4 @@ SERVICE_AUTO_START = 2
 SERVICE_DEMAND_START = 3
 SERVICE_BOOT_START = 0
 SERVICE_ERROR_NORMAL = 1
+

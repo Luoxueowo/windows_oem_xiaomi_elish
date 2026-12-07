@@ -4,8 +4,8 @@
 
 1. **硬件与环境**：
    - 小米平板 5 Pro (Wi-Fi 版 `M2105K81AC`)，已解锁 Bootloader；
-   - 一台 Windows 电脑，已安装 Visual Studio + WDK (`10.0.28000.0` 或兼容版本，ARM64 组件)；
-   - 原厂固件（`adsp.*`、`slpi.*`、`htbtfw20.tlv`、`htnv20.bin`、`sns_reg.conf` 等）以及 `Platform\Kona\` 平台通用驱动（`01..16`）。
+   - (要自行编译驱动)一台 Windows 电脑，已安装 Visual Studio + WDK (`10.0.28000.0` 或兼容版本，ARM64 组件)；
+   - （不使用项目提供的）原厂固件（`adsp.*`、`slpi.*`、`htbtfw20.tlv`、`htnv20.bin`、`sns_reg.conf` 等）以及 `Platform\Kona\` 平台通用驱动（`01..16`）。
 
 ---
 
@@ -30,12 +30,12 @@ cd C:\Users\Administrator\Desktop\windows_oem_xiaomi_elish\Install
 
 本仓库在 `Install\tools\` 下提供了全自动 PE 注入脚本（`startnet.cmd`、`auto_elish.cmd`、`elish_ca.reg`、`unattend.xml`），可在全新安装 Windows 11 时自动完成**测试 CA 证书注入、基础启动驱动注入、固件复制、无人值守应答与 UEFI 引导修复**。
 
-### 1. 准备并注入文件到 WinPE（`boot.wim`）
+### 准备并注入文件到 WinPE（`boot.wim`）
 
 * 推荐使用无内置驱动版本[WinPE](https://drive.google.com/drive/folders/1-k4LwTuVw48e3Es_CIKPNf68CA9HXYRb)
 * 可在这里下载[Windows 11 arm64](https://arkt-7.github.io/woawin/)安装镜像
 
-## Ubuntu（可选）
+## Ubuntu（推荐）
 * 确认你的`esp`分区挂载在`/boot`目录下，且剩余空间足够
 
 ```bash
@@ -43,9 +43,9 @@ cd C:\Users\Administrator\Desktop\windows_oem_xiaomi_elish\Install
 sudo mkdir -p /boot/EFI/Microsoft/Boot /boot/Boot /boot/sources
 ```
 
-1. 下载本项目并解压到 `/root`目录下, 如：`/root/windows_oem_xiaomi_elish`
+### 1. 下载本项目并解压到 `/root`目录下, 如：`/root/windows_oem_xiaomi_elish`
 
-2. 下载并解压提取[WinPE](https://drive.google.com/drive/folders/1-k4LwTuVw48e3Es_CIKPNf68CA9HXYRb)里`boot.wim`文件到 `/boot/sources` 目录下，如：`/boot/sources/boot.wim`
+### 2. 下载并解压提取[WinPE](https://drive.google.com/drive/folders/1-k4LwTuVw48e3Es_CIKPNf68CA9HXYRb)里`boot.wim`文件到 `/boot/sources` 目录下，如：`/boot/sources/boot.wim`
 
 ```bash
 # 替换PE镜像启动脚本
@@ -61,13 +61,13 @@ sudo wimlib-imagex update /boot/sources/boot.wim 1 --command="delete --recursive
 sudo wimlib-imagex update /boot/sources/boot.wim 1 --command="add /root/windows_oem_xiaomi_elish /windows_oem_xiaomi_elish"
 ```
 
-3. 下载[Windows 11 arm64](https://arkt-7.github.io/woawin/)安装镜像esd或wim镜像文件到`/root`目录下，如：`/root/win11.26300.9974.esd`
+### 3. 下载[Windows 11 arm64](https://arkt-7.github.io/woawin/)安装镜像esd或wim镜像文件到`/root`目录下，如：`/root/win11.26300.9974.esd`
 
 * 确认平板的`win`分区路径，可执行 `fdisk -l /dev/sda` 查看，** 千万别搞错!千万别搞错!千万别搞错! **
 
 * 确认win11镜像内的系统版本索引，可执行 `sudo wimlib-imagex info /root/win1126h2.esd` 查看，标准镜像一般有多个版本包含
 
-4. 格式化win分区并释放Windows系统镜像
+### 4. 格式化win分区并释放Windows系统镜像
 ```bash
 # 以 win11.26300.9974.esd 系统版本索引 2 为例、win 分区路径为 /dev/sda37
 
@@ -81,7 +81,7 @@ sudo mkfs.ntfs -f -L Windows /dev/sda37
 sudo wimlib-imagex apply /root/win11.26300.9974.esd 2 /dev/sda37
 ```
 
-5. 创建系统引导
+### 5. 创建系统引导
 ```bash
 # 创建挂载目录
 sudo mkdir -p /mnt/win
@@ -104,7 +104,7 @@ sync
 sudo umount /mnt/win 2>/dev/null
 ```
 
-6. 重启系统，选择Windows 11引导，会自动开始进入WinPE系统，执行自动注入驱动，并修复下次引导进Windows系统分区
+### 6. 重启系统，选择Windows 11引导，会自动开始进入WinPE系统，执行自动注入驱动，并修复下次引导进Windows系统分区
 
 ## Windows（可选）
 在工作机以**管理员身份**打开 PowerShell / CMD（假设工作机上 `boot.wim` 位于 `D:\PE\boot.wim`，挂载目录为 `D:\PE\mount`）：
@@ -140,7 +140,7 @@ dism /Unmount-Wim /MountDir:D:\PE\mount /Commit
 4. 复制 `Platform\Extensions\Firmware\System32_drivers\*` 到目标盘 `Windows\System32\drivers\`，自动复制 `Install\tools\unattend.xml` 到 `Windows\Panther\unattend.xml`，并将整个 `windows_oem_xiaomi_elish` 项目复制到目标系统盘根目录（`C:\windows_oem_xiaomi_elish`）；
 5. 在离线注册表 `RunOnce` 中注册首次登录自动执行任务，并修复 ESP 分区 UEFI BCD（开启 `testsigning on`、`nointegritychecks on`、`bootlog yes`、`bootstatuspolicy ignoreallfailures`、`recoveryenabled no`），随后自动重启。
 
-重启后，系统会通过 `unattend.xml` 自动跳过联网验证并登录内置 `Administrator` 进入桌面；随后会自动弹出命令行运行 `C:\windows_oem_xiaomi_elish\Install\install-all.ps1 -AutoRebootSeconds 60` 安装全部剩余驱动，安装完成后给出 **60 秒倒计时自动重启**（期间按任意键或 `Ctrl+C` 可取消）。
+重启后，系统会通过 `unattend.xml` 自动跳过联网验证并登录内置 `Administrator` 进入桌面；随后会自动弹出命令行运行 `C:\windows_oem_xiaomi_elish\Install\install-all.ps1 -AutoRebootSeconds 30` 安装全部剩余驱动，安装完成后给出 **30 秒倒计时自动重启**（期间按任意键或 `Ctrl+C` 可取消）。
 
 ---
 

@@ -128,13 +128,14 @@ class CElishWaveRTStream : public IMiniportWaveRTStream, public CUnknown
     u8      *m_buf;
     u32      m_buf_size;
     KSSTATE  m_state;
+    BOOLEAN  m_capture;
 
 public:
     DECLARE_STD_UNKNOWN();
-    CElishWaveRTStream(PUNKNOWN outer) : CUnknown(outer), m_buf(NULL), m_buf_size(0), m_state(KSSTATE_STOP) {}
+    CElishWaveRTStream(PUNKNOWN outer, BOOLEAN capture = FALSE) : CUnknown(outer), m_buf(NULL), m_buf_size(0), m_state(KSSTATE_STOP), m_capture(capture) {}
     ~CElishWaveRTStream()
     {
-        elish_sound_stop_playback();
+        if (m_capture) elish_sound_stop_capture(); else elish_sound_stop_playback();
         if (m_buf) { ExFreePoolWithTag(m_buf, ELISH_TAG); m_buf = NULL; }
     }
 
@@ -166,7 +167,7 @@ public:
     STDMETHODIMP_(VOID) FreeAudioBuffer(_In_opt_ PMDL AudioBufferMdl, _In_ ULONG BufferSize) override
     {
         UNREFERENCED_PARAMETER(BufferSize);
-        elish_sound_stop_playback();
+        if (m_capture) elish_sound_stop_capture(); else elish_sound_stop_playback();
         if (AudioBufferMdl) IoFreeMdl(AudioBufferMdl);
         if (m_buf) { ExFreePoolWithTag(m_buf, ELISH_TAG); m_buf = NULL; m_buf_size = 0; }
     }
@@ -200,9 +201,10 @@ public:
     {
         if (State == KSSTATE_RUN && m_state != KSSTATE_RUN) {
             if (!m_buf || !m_buf_size) return STATUS_INVALID_DEVICE_STATE;
-            if (!elish_sound_start_playback(m_buf, m_buf_size)) return STATUS_UNSUCCESSFUL;
+            BOOLEAN ok = m_capture ? elish_sound_start_capture(m_buf, m_buf_size) : elish_sound_start_playback(m_buf, m_buf_size);
+            if (!ok) return STATUS_UNSUCCESSFUL;
         } else if (State != KSSTATE_RUN && m_state == KSSTATE_RUN) {
-            elish_sound_stop_playback();
+            if (m_capture) elish_sound_stop_capture(); else elish_sound_stop_playback();
         }
         m_state = State;
         return STATUS_SUCCESS;
@@ -210,9 +212,15 @@ public:
 
     STDMETHODIMP_(NTSTATUS) GetPosition(_Out_ PKSAUDIO_POSITION Position) override
     {
-        u64 pos = elish_sound_get_position();
-        Position->PlayOffset = pos;
-        Position->WriteOffset = m_buf_size ? ((pos + 3840) % m_buf_size) : 0;
+        if (m_capture) {
+            u64 pos = elish_sound_get_capture_position();
+            Position->PlayOffset = pos;
+            Position->WriteOffset = pos;
+        } else {
+            u64 pos = elish_sound_get_position();
+            Position->PlayOffset = pos;
+            Position->WriteOffset = m_buf_size ? ((pos + 3840) % m_buf_size) : 0;
+        }
         return STATUS_SUCCESS;
     }
 };
@@ -544,11 +552,163 @@ STDMETHODIMP CElishTopology::NonDelegatingQueryInterface(REFIID riid, PVOID *ppv
     return STATUS_INVALID_PARAMETER;
 }
 
+/* ---- Capture WaveRT & Topology Miniports (Built-in Microphone) ---- */
+static PCPIN_DESCRIPTOR g_CapWavePins[] = {
+    { 0, 0, 0, NULL, { 0, NULL, 0, NULL, 1, g_BridgeDataRangePtrs, KSPIN_DATAFLOW_IN,  KSPIN_COMMUNICATION_NONE, &KSCATEGORY_AUDIO, NULL, 0 } },
+    { 1, 1, 0, NULL, { 0, NULL, 0, NULL, 1, g_WavePinDataRangePtrs, KSPIN_DATAFLOW_OUT, KSPIN_COMMUNICATION_SINK, &KSCATEGORY_AUDIO, NULL, 0 } }
+};
+static PCNODE_DESCRIPTOR g_CapWaveNodes[] = {
+    { 0, NULL, &KSNODETYPE_ADC, NULL }
+};
+static PCCONNECTION_DESCRIPTOR g_CapWaveConns[] = {
+    { PCFILTER_NODE, 0, 0, 1 },
+    { 0, 0, PCFILTER_NODE, 1 }
+};
+static PCFILTER_DESCRIPTOR g_CapWaveFilterDesc = {
+    0, NULL,
+    sizeof(PCPIN_DESCRIPTOR), 2, g_CapWavePins,
+    sizeof(PCNODE_DESCRIPTOR), 1, g_CapWaveNodes,
+    2, g_CapWaveConns, 0, NULL
+};
+
+class CElishCapWaveRT : public IMiniportWaveRT, public CUnknown
+{
+public:
+    DECLARE_STD_UNKNOWN();
+    CElishCapWaveRT(PUNKNOWN outer) : CUnknown(outer) {}
+    ~CElishCapWaveRT() {}
+
+    STDMETHODIMP_(NTSTATUS) GetDescription(_Out_ PPCFILTER_DESCRIPTOR *Description) override
+    {
+        *Description = &g_CapWaveFilterDesc;
+        return STATUS_SUCCESS;
+    }
+    STDMETHODIMP_(NTSTATUS) DataRangeIntersection(
+        _In_ ULONG PinId, _In_ PKSDATARANGE ClientDataRange, _In_ PKSDATARANGE MyDataRange,
+        _In_ ULONG OutputBufferLength, _Out_writes_bytes_to_opt_(OutputBufferLength, *ResultantFormatLength) PVOID ResultantFormat,
+        _Out_ PULONG ResultantFormatLength) override
+    {
+        UNREFERENCED_PARAMETER(PinId); UNREFERENCED_PARAMETER(ClientDataRange); UNREFERENCED_PARAMETER(MyDataRange);
+        *ResultantFormatLength = sizeof(KSDATAFORMAT_WAVEFORMATEX);
+        if (OutputBufferLength == 0) return STATUS_BUFFER_OVERFLOW;
+        if (OutputBufferLength < sizeof(KSDATAFORMAT_WAVEFORMATEX)) return STATUS_BUFFER_TOO_SMALL;
+        PKSDATAFORMAT_WAVEFORMATEX fmt = (PKSDATAFORMAT_WAVEFORMATEX)ResultantFormat;
+        RtlZeroMemory(fmt, sizeof(*fmt));
+        fmt->DataFormat.FormatSize = sizeof(KSDATAFORMAT_WAVEFORMATEX);
+        fmt->DataFormat.MajorFormat = KSDATAFORMAT_TYPE_AUDIO;
+        fmt->DataFormat.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
+        fmt->DataFormat.Specifier = KSDATAFORMAT_SPECIFIER_WAVEFORMATEX;
+        fmt->WaveFormatEx.wFormatTag = WAVE_FORMAT_PCM;
+        fmt->WaveFormatEx.nChannels = 2;
+        fmt->WaveFormatEx.nSamplesPerSec = 48000;
+        fmt->WaveFormatEx.wBitsPerSample = 16;
+        fmt->WaveFormatEx.nBlockAlign = 4;
+        fmt->WaveFormatEx.nAvgBytesPerSec = 48000 * 4;
+        return STATUS_SUCCESS;
+    }
+    STDMETHODIMP_(NTSTATUS) Init(_In_ PUNKNOWN, _In_ PRESOURCELIST, _In_ PPORTWAVERT) override { return STATUS_SUCCESS; }
+    STDMETHODIMP_(NTSTATUS) NewStream(
+        _Out_ PMINIPORTWAVERTSTREAM *Stream, _In_ PPORTWAVERTSTREAM PortStream,
+        _In_ ULONG Pin, _In_ BOOLEAN Capture, _In_ PKSDATAFORMAT DataFormat) override
+    {
+        UNREFERENCED_PARAMETER(PortStream); UNREFERENCED_PARAMETER(Pin); UNREFERENCED_PARAMETER(DataFormat);
+        if (!Capture) return STATUS_NOT_SUPPORTED;
+        CElishWaveRTStream *s = new CElishWaveRTStream(NULL, TRUE);
+        if (!s) return STATUS_INSUFFICIENT_RESOURCES;
+        s->AddRef();
+        *Stream = (PMINIPORTWAVERTSTREAM)s;
+        return STATUS_SUCCESS;
+    }
+    STDMETHODIMP_(NTSTATUS) GetDeviceDescription(_Out_ PDEVICE_DESCRIPTION DeviceDescription) override
+    {
+        RtlZeroMemory(DeviceDescription, sizeof(*DeviceDescription));
+        DeviceDescription->Version = DEVICE_DESCRIPTION_VERSION;
+        DeviceDescription->Dma32BitAddresses = TRUE;
+        DeviceDescription->InterfaceType = Internal;
+        DeviceDescription->MaximumLength = 65536;
+        return STATUS_SUCCESS;
+    }
+};
+
+STDMETHODIMP CElishCapWaveRT::NonDelegatingQueryInterface(REFIID riid, PVOID *ppv)
+{
+    if (IsEqualGUIDAligned(riid, IID_IUnknown) || IsEqualGUIDAligned(riid, IID_IMiniport) ||
+        IsEqualGUIDAligned(riid, IID_IMiniportWaveRT)) {
+        *ppv = (PVOID)(IMiniportWaveRT *)this;
+        AddRef();
+        return STATUS_SUCCESS;
+    }
+    *ppv = NULL;
+    return STATUS_INVALID_PARAMETER;
+}
+
+static NTSTATUS PropCapJackHandler(_In_ PPCPROPERTY_REQUEST req)
+{
+    if (!(req->Verb & KSPROPERTY_TYPE_GET)) return STATUS_INVALID_DEVICE_REQUEST;
+    ULONG needed = sizeof(KSMULTIPLE_ITEM) + sizeof(KSJACK_DESCRIPTION);
+    if (req->ValueSize == 0) { req->ValueSize = needed; return STATUS_BUFFER_OVERFLOW; }
+    if (req->ValueSize < needed) { req->ValueSize = needed; return STATUS_BUFFER_TOO_SMALL; }
+    PKSMULTIPLE_ITEM mi = (PKSMULTIPLE_ITEM)req->Value;
+    mi->Size = needed;
+    mi->Count = 1;
+    PKSJACK_DESCRIPTION jd = (PKSJACK_DESCRIPTION)(mi + 1);
+    RtlZeroMemory(jd, sizeof(*jd));
+    jd->ChannelMapping = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
+    jd->Color = 0;
+    jd->ConnectionType = eConnTypeAtapiInternal;
+    jd->GeoLocation = eGeoLocFront;
+    jd->GenLocation = eGenLocPrimaryBox;
+    jd->PortConnection = ePortConnIntegratedDevice;
+    jd->IsConnected = TRUE;
+    req->ValueSize = needed;
+    return STATUS_SUCCESS;
+}
+static PCPROPERTY_ITEM g_CapTopoProps[] = {
+    { &KSPROPSETID_Jack, KSPROPERTY_JACK_DESCRIPTION, KSPROPERTY_TYPE_GET, PropCapJackHandler }
+};
+static PCAUTOMATION_TABLE g_CapTopoAuto = { sizeof(PCPROPERTY_ITEM), 1, g_CapTopoProps, 0, 0, NULL, 0, 0, NULL };
+static PCPIN_DESCRIPTOR g_CapTopoPins[] = {
+    { 0, 0, 0, NULL, { 0, NULL, 0, NULL, 1, g_BridgeDataRangePtrs, KSPIN_DATAFLOW_IN,  KSPIN_COMMUNICATION_NONE, &KSNODETYPE_MICROPHONE, NULL, 0 } },
+    { 0, 0, 0, NULL, { 0, NULL, 0, NULL, 1, g_BridgeDataRangePtrs, KSPIN_DATAFLOW_OUT, KSPIN_COMMUNICATION_NONE, &KSCATEGORY_AUDIO, NULL, 0 } }
+};
+static PCCONNECTION_DESCRIPTOR g_CapTopoConns[] = {
+    { PCFILTER_NODE, 0, PCFILTER_NODE, 1 }
+};
+static PCFILTER_DESCRIPTOR g_CapTopoFilterDesc = {
+    0, &g_CapTopoAuto,
+    sizeof(PCPIN_DESCRIPTOR), 2, g_CapTopoPins,
+    sizeof(PCNODE_DESCRIPTOR), 0, NULL,
+    1, g_CapTopoConns, 0, NULL
+};
+
+class CElishCapTopology : public IMiniportTopology, public CUnknown
+{
+public:
+    DECLARE_STD_UNKNOWN();
+    CElishCapTopology(PUNKNOWN outer) : CUnknown(outer) {}
+    ~CElishCapTopology() {}
+    STDMETHODIMP_(NTSTATUS) GetDescription(_Out_ PPCFILTER_DESCRIPTOR *Description) override { *Description = &g_CapTopoFilterDesc; return STATUS_SUCCESS; }
+    STDMETHODIMP_(NTSTATUS) DataRangeIntersection(_In_ ULONG, _In_ PKSDATARANGE, _In_ PKSDATARANGE, _In_ ULONG, _Out_writes_bytes_to_opt_(OutputBufferLength, *ResultantFormatLength) PVOID, _Out_ PULONG) override { return STATUS_NOT_IMPLEMENTED; }
+    STDMETHODIMP_(NTSTATUS) Init(_In_ PUNKNOWN, _In_ PRESOURCELIST, _In_ PPORTTOPOLOGY) override { return STATUS_SUCCESS; }
+};
+
+STDMETHODIMP CElishCapTopology::NonDelegatingQueryInterface(REFIID riid, PVOID *ppv)
+{
+    if (IsEqualGUIDAligned(riid, IID_IUnknown) || IsEqualGUIDAligned(riid, IID_IMiniport) ||
+        IsEqualGUIDAligned(riid, IID_IMiniportTopology)) {
+        *ppv = (PVOID)(IMiniportTopology *)this;
+        AddRef();
+        return STATUS_SUCCESS;
+    }
+    *ppv = NULL;
+    return STATUS_INVALID_PARAMETER;
+}
+
 /* ---- PortCls Adapter Lifecycle ---- */
 static NTSTATUS StartDevice(_In_ PDEVICE_OBJECT DeviceObject, _In_ PIRP Irp, _In_ PRESOURCELIST ResourceList)
 {
     UNREFERENCED_PARAMETER(Irp);
-    elish_log("=== Xiaomi Pad 5 Pro Audio WaveRT StartDevice ===\n");
+// elish_log("=== Xiaomi Pad 5 Pro Audio WaveRT StartDevice ===\n");
     if (!elish_sound_open()) {
         elish_log("wavert: elish_sound_open FAILED\n");
         return STATUS_DEVICE_HARDWARE_ERROR;
@@ -582,7 +742,41 @@ static NTSTATUS StartDevice(_In_ PDEVICE_OBJECT DeviceObject, _In_ PIRP Irp, _In
     st = PcRegisterPhysicalConnection(DeviceObject, (PUNKNOWN)pWavePort, 1, (PUNKNOWN)pTopoPort, 0);
     pWavePort->Release();
     pTopoPort->Release();
-    elish_log("wavert: StartDevice complete st=0x%x\n", (u32)st);
+
+    if (NT_SUCCESS(st)) {
+        PPORT pCapWavePort = NULL, pCapTopoPort = NULL;
+        CElishCapWaveRT *capWaveMini = NULL;
+        CElishCapTopology *capTopoMini = NULL;
+        NTSTATUS cst = PcNewPort(&pCapWavePort, CLSID_PortWaveRT);
+        if (NT_SUCCESS(cst)) {
+            capWaveMini = new CElishCapWaveRT(NULL);
+            if (capWaveMini) {
+                capWaveMini->AddRef();
+                cst = pCapWavePort->Init(DeviceObject, NULL, (PMINIPORT)capWaveMini, NULL, ResourceList);
+                capWaveMini->Release();
+                if (NT_SUCCESS(cst)) cst = PcRegisterSubdevice(DeviceObject, (PWSTR)L"WaveCap", pCapWavePort);
+            } else cst = STATUS_INSUFFICIENT_RESOURCES;
+        }
+        if (NT_SUCCESS(cst)) {
+            cst = PcNewPort(&pCapTopoPort, CLSID_PortTopology);
+            if (NT_SUCCESS(cst)) {
+                capTopoMini = new CElishCapTopology(NULL);
+                if (capTopoMini) {
+                    capTopoMini->AddRef();
+                    cst = pCapTopoPort->Init(DeviceObject, NULL, (PMINIPORT)capTopoMini, NULL, ResourceList);
+                    capTopoMini->Release();
+                    if (NT_SUCCESS(cst)) cst = PcRegisterSubdevice(DeviceObject, (PWSTR)L"TopologyCap", pCapTopoPort);
+                } else cst = STATUS_INSUFFICIENT_RESOURCES;
+            }
+        }
+        if (NT_SUCCESS(cst)) {
+            cst = PcRegisterPhysicalConnection(DeviceObject, (PUNKNOWN)pCapTopoPort, 1, (PUNKNOWN)pCapWavePort, 0);
+        }
+        if (pCapWavePort) pCapWavePort->Release();
+        if (pCapTopoPort) pCapTopoPort->Release();
+//      elish_log("wavert: Capture subdevice reg st=0x%x\n", (u32)cst);
+    }
+//  elish_log("wavert: StartDevice complete st=0x%x\n", (u32)st);
     return st;
 
 fail:
@@ -595,7 +789,7 @@ fail:
 
 static NTSTATUS AddDevice(_In_ PDRIVER_OBJECT DriverObject, _In_ PDEVICE_OBJECT PhysicalDeviceObject)
 {
-    return PcAddAdapterDevice(DriverObject, PhysicalDeviceObject, StartDevice, 2, 0);
+    return PcAddAdapterDevice(DriverObject, PhysicalDeviceObject, StartDevice, 4, 0);
 }
 
 static PDRIVER_DISPATCH g_orig_pnp = NULL;

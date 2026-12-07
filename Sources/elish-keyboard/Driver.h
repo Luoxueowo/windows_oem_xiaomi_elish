@@ -6,7 +6,7 @@ Module Name:
 
 Abstract:
 
-    This file contains the driver definitions.
+    This file contains the driver definitions for elish-keyboard.
 
 Environment:
 
@@ -20,17 +20,13 @@ Environment:
 #include <hidport.h>
 #include <usbioctl.h>
 #include <usb.h>
+#include <usbdlib.h>
 #include <wdfusb.h>
 
 #include "device.h"
-#include "queue.h"
 #include "trace.h"
 
 EXTERN_C_START
-
-//
-// WDFDRIVER Events
-//
 
 DRIVER_INITIALIZE DriverEntry;
 EVT_WDF_DRIVER_DEVICE_ADD ElishKeyboardEvtDeviceAdd;

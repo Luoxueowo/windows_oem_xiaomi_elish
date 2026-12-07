@@ -111,6 +111,9 @@ BOOLEAN elish_sound_start_playback(u8 *cyclic_buf, u32 cyclic_size);
 void    elish_sound_stop_playback(void);
 u64     elish_sound_get_position(void);
 void    elish_sound_set_volume(s32 db_16_16, BOOLEAN muted);
+BOOLEAN elish_sound_start_capture(u8 *cyclic_buf, u32 cyclic_size);
+void    elish_sound_stop_capture(void);
+u64     elish_sound_get_capture_position(void);
 
 #ifdef __cplusplus
 }

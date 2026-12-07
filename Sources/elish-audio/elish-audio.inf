@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=MEDIA
 ClassGUID={4d36e96c-e325-11ce-bfc1-08002be10318}
 Provider=%Mfg%
-DriverVer=12/03/2026,1.0.0.1
+DriverVer=12/07/2026,1.0.0.12
 CatalogFile=elish-audio.cat
 PnpLockdown=1
 
@@ -34,6 +34,11 @@ AddInterface=%KSCATEGORY_RENDER%,%KSNAME_Wave%,ElishAudio.Interface.Wave
 AddInterface=%KSCATEGORY_REALTIME%,%KSNAME_Wave%,ElishAudio.Interface.Wave
 AddInterface=%KSCATEGORY_AUDIO%,%KSNAME_Topology%,ElishAudio.Interface.Topology
 AddInterface=%KSCATEGORY_TOPOLOGY%,%KSNAME_Topology%,ElishAudio.Interface.Topology
+AddInterface=%KSCATEGORY_AUDIO%,%KSNAME_WaveCap%,ElishAudio.Interface.WaveCap
+AddInterface=%KSCATEGORY_CAPTURE%,%KSNAME_WaveCap%,ElishAudio.Interface.WaveCap
+AddInterface=%KSCATEGORY_REALTIME%,%KSNAME_WaveCap%,ElishAudio.Interface.WaveCap
+AddInterface=%KSCATEGORY_AUDIO%,%KSNAME_TopoCap%,ElishAudio.Interface.TopoCap
+AddInterface=%KSCATEGORY_TOPOLOGY%,%KSNAME_TopoCap%,ElishAudio.Interface.TopoCap
 
 [ElishAudio.Interface.Wave]
 AddReg=ElishAudio.Interface.Wave.AddReg
@@ -47,6 +52,19 @@ AddReg=ElishAudio.Interface.Topology.AddReg
 
 [ElishAudio.Interface.Topology.AddReg]
 HKR,,FriendlyName,,%TopoName%
+
+[ElishAudio.Interface.WaveCap]
+AddReg=ElishAudio.Interface.WaveCap.AddReg
+
+[ElishAudio.Interface.WaveCap.AddReg]
+HKR,,FriendlyName,,%WaveCapName%
+HKR,,CLSID,,%Proxy.CLSID%
+
+[ElishAudio.Interface.TopoCap]
+AddReg=ElishAudio.Interface.TopoCap.AddReg
+
+[ElishAudio.Interface.TopoCap.AddReg]
+HKR,,FriendlyName,,%TopoCapName%
 
 [ElishAudio_CopyFiles]
 elish-audio.sys
@@ -83,4 +101,9 @@ KSCATEGORY_RENDER="{65E8773E-8F56-11D0-A3B9-00A0C9223196}"
 KSCATEGORY_REALTIME="{EB115FFC-10C8-4964-831D-6DCB02E6F23F}"
 KSCATEGORY_TOPOLOGY="{DDA54A40-1E4C-11D1-A050-405705C10000}"
 KSNAME_Wave="Wave"
+WaveCapName="Xiaomi Pad 5 Pro Microphone Wave"
+TopoCapName="Xiaomi Pad 5 Pro Microphone Topology"
+KSCATEGORY_CAPTURE="{65E8773D-8F56-11D0-A3B9-00A0C9223196}"
 KSNAME_Topology="Topology"
+KSNAME_WaveCap="WaveCap"
+KSNAME_TopoCap="TopologyCap"

@@ -678,30 +678,74 @@ static BOOLEAN SetupHardware(PGPS_CTX ctx)
     return TRUE;
 }
 
+static BOOLEAN GpsIsEnabled(VOID)
+{
+    UNICODE_STRING keyPath, valName;
+    OBJECT_ATTRIBUTES oa;
+    HANDLE hKey = NULL;
+    UCHAR buf[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG)];
+    ULONG resLen = 0;
+    BOOLEAN enabled = FALSE;
+
+    RtlInitUnicodeString(&keyPath, L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\elish-gps\\Parameters");
+    InitializeObjectAttributes(&oa, &keyPath, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (!NT_SUCCESS(ZwOpenKey(&hKey, KEY_READ, &oa))) {
+        return FALSE;
+    }
+
+    RtlInitUnicodeString(&valName, L"Enabled");
+    if (NT_SUCCESS(ZwQueryValueKey(hKey, &valName, KeyValuePartialInformation, buf, sizeof(buf), &resLen))) {
+        PKEY_VALUE_PARTIAL_INFORMATION info = (PKEY_VALUE_PARTIAL_INFORMATION)buf;
+        if (info->Type == REG_DWORD && info->DataLength == sizeof(ULONG)) {
+            enabled = (*(PULONG)info->Data != 0);
+        }
+    }
+    ZwClose(hKey);
+    return enabled;
+}
+
 static VOID GpsWorkerThread(PVOID Context)
 {
     PGPS_CTX ctx = (PGPS_CTX)Context;
-    LOG("worker thread started");
-
-    if (!SetupHardware(ctx)) {
-        LOG("SetupHardware failed!");
-        return;
-    }
-
-    for (ULONG attempt = 1; attempt <= 4 && !ctx->StopThread; attempt++) {
-        if (InitChipOnce(ctx, attempt)) {
-            ctx->Initialized = TRUE;
-            break;
-        }
-        MsSleep(300);
-    }
+    BOOLEAN hwActive = FALSE;
+    LOG("worker thread started (default OFF; set Services\\elish-gps\\Parameters\\Enabled=1 to start)");
 
     while (!ctx->StopThread) {
+        if (!GpsIsEnabled()) {
+            if (hwActive) {
+                LOG("disabled via registry switch - powering off GNSS");
+                GpsPowerOff(ctx);
+                if (ctx->Se5) { MmUnmapIoSpace(ctx->Se5, SE5_SIZE); ctx->Se5 = NULL; }
+                ctx->Initialized = FALSE;
+                hwActive = FALSE;
+            }
+            MsSleep(500);
+            continue;
+        }
+
+        if (!hwActive) {
+            LOG("enabled via registry switch - powering on GNSS");
+            if (!SetupHardware(ctx)) {
+                LOG("SetupHardware failed!");
+                MsSleep(1000);
+                continue;
+            }
+            hwActive = TRUE;
+            ctx->Initialized = FALSE;
+            for (ULONG attempt = 1; attempt <= 4 && !ctx->StopThread && GpsIsEnabled(); attempt++) {
+                if (InitChipOnce(ctx, attempt)) {
+                    ctx->Initialized = TRUE;
+                    break;
+                }
+                MsSleep(300);
+            }
+        }
+
         DrainUartRx(ctx);
 
         if (ctx->ForceReinit) {
             ctx->ForceReinit = FALSE;
-            for (ULONG attempt = 1; attempt <= 4 && !ctx->StopThread; attempt++) {
+            for (ULONG attempt = 1; attempt <= 4 && !ctx->StopThread && GpsIsEnabled(); attempt++) {
                 if (InitChipOnce(ctx, attempt)) {
                     ctx->Initialized = TRUE;
                     break;
@@ -718,7 +762,7 @@ static VOID GpsWorkerThread(PVOID Context)
             if (ms > 20000) {
                 LOG("no NMEA for %llu ms (dropped=%lu), re-initializing", ms, ctx->DebugDropped);
                 ctx->Initialized = FALSE;
-                for (ULONG attempt = 1; attempt <= 4 && !ctx->StopThread; attempt++) {
+                for (ULONG attempt = 1; attempt <= 4 && !ctx->StopThread && GpsIsEnabled(); attempt++) {
                     if (InitChipOnce(ctx, attempt)) {
                         ctx->Initialized = TRUE;
                         break;
@@ -730,7 +774,9 @@ static VOID GpsWorkerThread(PVOID Context)
         MsSleep(20);
     }
 
-    GpsPowerOff(ctx);
+    if (hwActive) {
+        GpsPowerOff(ctx);
+    }
     LOG("worker thread exiting");
 }
 

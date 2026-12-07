@@ -4,6 +4,9 @@
  */
 #include "elish_hw.h"
 
+#define ELISH_MIC_BRINGUP 0
+#define ELISH_DEBUG_LOG   0
+
 #define TLMM_WEST_PHYS      0x0F100000ULL
 #define TLMM_SIZE           0x00100000u
 #define SMMU_PHYS           0x15000000ULL
@@ -44,16 +47,26 @@
 #define ASM_CMD_RUN_V2      0x00010DAAu
 #define ASM_CMD_WRITE_V2    0x00010DABu
 #define ASM_EVT_WR_DONE_V2  0x00010D99u
+#define ASM_CMD_OPEN_RD_V3  0x00010DB4u
+#define ASM_CMD_ENCDEC_CFG  0x00010C10u
+#define ASM_PARAM_ENC_CFG   0x00010DA3u
+#define ASM_CMD_READ_V2     0x00010DACu
+#define ASM_EVT_RD_DONE_V2  0x00010D9Au
 #define ASM_CMD_CLOSE       0x00010BCDu
+#define AFE_PORT_TX_CDC_DMA3 0xB027u
+#define AFE_PARAM_CDC_DMA   0x000102B8u
 
 #define RATE                48000u
 #define PERIODS             6u
 #define PERIOD_FRAMES       480u /* 10 ms at 48 kHz */
 #define PERIOD_BYTES        (PERIOD_FRAMES * 4u) /* 1920 bytes */
-#define BUFFER_BYTES        (PERIODS * 4096u)    /* 24 KiB */
+#define BUFFER_BYTES        (PERIODS * 8192u)    /* 24 KiB */
 #define SESSION             1u
 #define STREAM_PORT         ((SESSION << 8) | 1u)
+#define SESSION_CAP         2u
+#define STREAM_PORT_CAP     ((SESSION_CAP << 8) | 1u)
 #define WRITE_TOKEN         0x80000000u
+#define READ_TOKEN          0x40000000u
 
 static volatile u8 *g_tlmm_west;
 static u32 g_pin_cfg[4], g_pin_io[4];
@@ -75,6 +88,22 @@ static u32 g_cyclic_size;
 static volatile LONG64 g_play_pos;
 static volatile LONG g_vol_atten = 128; /* -16 dB default */
 static volatile LONG g_vol_dirty = 0;
+
+/* Capture state (WCD9380 + SWR2 + TX_CODEC_DMA_TX_3) */
+static u8 *g_cap_dma_va;
+static u64 g_cap_dma_dsp_addr;
+static u32 g_cap_map_handle, g_cap_copp;
+static u16 g_cap_port = AFE_PORT_TX_CDC_DMA3;
+static BOOLEAN g_mic_ready, g_cap_afe_on, g_cap_mapped, g_cap_copp_open, g_cap_stream_open;
+static volatile LONG g_cap_returned_mask;
+static KMUTEX g_cap_lock;
+static BOOLEAN g_cap_lock_init;
+static PETHREAD g_cap_thread;
+static volatile LONG g_cap_stop;
+static u8 *g_cap_cyclic_buf;
+static u32 g_cap_cyclic_size;
+static volatile LONG64 g_cap_pos;
+static volatile u32 g_rd_evt_op, g_rd_evt_w0, g_rd_evt_w1;
 
 static BOOLEAN smmu_setup_audio_bypass(void)
 {
@@ -148,6 +177,13 @@ static BOOLEAN asm_events(u8 svc, u16 port, u32 op, u32 tok, const u32 *pay, u32
         InterlockedOr(&g_returned_mask, (LONG)(1u << (tok & 31u)));
         return TRUE;
     }
+    if ((op == ASM_EVT_RD_DONE_V2 || op == APR_BASIC_RSP) && (tok & READ_TOKEN)) {
+        g_rd_evt_op = op;
+        g_rd_evt_w0 = pay ? pay[0] : 0;
+        g_rd_evt_w1 = pay ? pay[1] : 0;
+        InterlockedOr(&g_cap_returned_mask, (LONG)(1u << (tok & 31u)));
+        return TRUE;
+    }
     return FALSE;
 }
 
@@ -201,8 +237,15 @@ static BOOLEAN afe_start(void)
     hdr.mod = AFE_MOD_I2S; hdr.param = AFE_PARAM_I2S; hdr.sz = sizeof(i2s); hdr.rsv = 0;
     RtlCopyMemory(pkt + 16, &hdr, sizeof(hdr));
     RtlCopyMemory(pkt + 16 + sizeof(hdr), &i2s, sizeof(i2s));
-    if (!apr_cmd("AFE I2S cfg", APR_SVC_AFE, 0, AFE_CMD_SET_PARAM2, pkt, 16 + sizeof(hdr) + sizeof(i2s), 0, NULL))
-        return FALSE;
+    BOOLEAN i2s_ok = FALSE;
+    for (u32 r = 0; r < 3; r++) {
+        if (apr_cmd("AFE I2S cfg", APR_SVC_AFE, 0, AFE_CMD_SET_PARAM2, pkt, 16 + sizeof(hdr) + sizeof(i2s), 0, NULL)) {
+            i2s_ok = TRUE;
+            break;
+        }
+        elish_sleep_ms(300);
+    }
+    if (!i2s_ok) return FALSE;
 
     RtlZeroMemory(pkt, sizeof(pkt));
     *(u32 *)pkt = (u32)(sizeof(hdr) + sizeof(clk));
@@ -255,6 +298,9 @@ static BOOLEAN stream_open_hw(void)
     }
     if (!map_ok) return FALSE;
     g_mapped = TRUE; g_map_handle = ans.words[0];
+#if ELISH_DEBUG_LOG
+    elish_log("sound: pb map=0x%x addr=0x%llx\n", g_map_handle, g_dma_dsp_addr);
+#endif
 
     if (!apr_cmd("ADM OPEN", APR_SVC_ADM, AFE_PORT_TERT_MI2S, ADM_CMD_OPEN_V5, &open, sizeof(open), ADM_RSP_OPEN_V5, &ans) ||
         ans.words[0] != 0) return FALSE;
@@ -269,18 +315,464 @@ static BOOLEAN stream_open_hw(void)
            apr_cmd("ASM RUN", APR_SVC_ASM, STREAM_PORT, ASM_CMD_RUN_V2, run, sizeof(run), 0, NULL);
 }
 
+
+/* ---------------- Stage 1 WCD9380 + SoundWire Probe (opt-in: \SystemRoot\Temp\elish_mic_probe.flag) ---------------- */
+#define AFE_CMD_HW_VOTE         0x000100F4u
+#define AFE_CMD_HW_DEVOTE       0x000100F6u
+#define AFE_HW_MACRO_BLOCK      0x3u
+#define AFE_HW_DCODEC_BLOCK     0x4u
+#define AFE_CLK_VA_CORE_MCLK    0x30Bu
+#define AFE_CLK_TX_CORE_MCLK    0x30Cu
+#define AFE_CLK_TX_CORE_NPL     0x30Du
+#define AFE_CLK_RX_CORE_MCLK    0x30Eu
+#define AFE_CLK_RX_CORE_NPL     0x30Fu
+#define AFE_CLK_VA_CORE_2X_MCLK 0x310u
+#define TLMM_SOUTH_PHYS         0x0F500000ULL
+#define WCD_RST_PIN             32u
+#define RXMACRO_PHYS            0x03200000ULL
+#define SWR1_PHYS               0x03210000ULL
+#define TXMACRO_PHYS            0x03220000ULL
+#define SWR2_PHYS               0x03230000ULL
+#define VAMACRO_PHYS            0x03370000ULL
+#define LPASS_TLMM_PHYS         0x033C0000ULL
+#define MACRO_SIZE              0x1000u
+#define SWR_SIZE                0x2000u
+#define LPASS_TLMM_SIZE         0x10000u
+
+static u32 g_mic_h_macro, g_mic_h_dcodec;
+
+static BOOLEAN mic_flag_exists(void)
+{
+    UNICODE_STRING u; OBJECT_ATTRIBUTES oa; IO_STATUS_BLOCK io; HANDLE h;
+    RtlInitUnicodeString(&u, L"\\SystemRoot\\Temp\\elish_mic_probe.flag");
+    InitializeObjectAttributes(&oa, &u, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (NT_SUCCESS(ZwOpenFile(&h, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &oa, &io,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              FILE_SYNCHRONOUS_IO_NONALERT))) {
+        ZwClose(h);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static BOOLEAN afe_set_lpass_clk(u32 clk_id, u32 hz, u32 en)
+{
+    #pragma pack(push, 1)
+    struct { u32 mod, param; u16 sz, rsv; } hdr;
+    struct { u32 ver, id, hz; u16 attr, root; u32 en; } clk = { 1, clk_id, hz, 1, 0, en };
+    #pragma pack(pop)
+    u8 pkt[64];
+    RtlZeroMemory(pkt, sizeof(pkt));
+    *(u32 *)pkt = (u32)(sizeof(hdr) + sizeof(clk));
+    hdr.mod = AFE_MOD_CLOCK; hdr.param = AFE_PARAM_CLOCK; hdr.sz = sizeof(clk); hdr.rsv = 0;
+    RtlCopyMemory(pkt + 16, &hdr, sizeof(hdr));
+    RtlCopyMemory(pkt + 16 + sizeof(hdr), &clk, sizeof(clk));
+    return elish_adsp_apr(APR_SVC_AFE, 0, 0, AFE_SVC_SET_PARAM, pkt, 16 + sizeof(hdr) + sizeof(clk), 1000, NULL);
+}
+
+static s32 read_cap_peak(void)
+{
+    u32 rd2[5] = { (u32)g_cap_dma_dsp_addr, (u32)(g_cap_dma_dsp_addr >> 32), g_cap_map_handle, 3840u, 0u };
+    ELISH_APR_ANSWER a2;
+    if (!elish_adsp_apr(APR_SVC_ASM, STREAM_PORT_CAP, READ_TOKEN | 0u, ASM_CMD_READ_V2, rd2, sizeof(rd2), 250, &a2) ||
+        a2.opcode != ASM_EVT_RD_DONE_V2) return -1;
+    const s16 *sp = (const s16 *)g_cap_dma_va;
+    s32 pk = 0;
+    for (u32 i = 0; i < 3840u / 2u; i++) {
+        s32 v = sp[i] < 0 ? -sp[i] : sp[i];
+        if (v > pk) pk = v;
+    }
+    return pk;
+}
+
+static void elish_mic_stage1_probe(void)
+{
+    elish_log("mic-probe: starting Stage 1 (LPASS clk + WCD9380 rst + SoundWire enum)\n");
+
+    #pragma pack(push, 1)
+    struct { u32 block_id; char name[8]; } vote = { 0, "elish" };
+    struct { u32 block_id; u32 handle; } devote = { 0, 0 };
+    #pragma pack(pop)
+    ELISH_APR_ANSWER ans;
+    u32 h_macro = 0, h_dcodec = 0;
+
+    vote.block_id = AFE_HW_MACRO_BLOCK;
+    if (elish_adsp_apr(APR_SVC_AFE, 0, 0, AFE_CMD_HW_VOTE, &vote, sizeof(vote), 1000, &ans)) {
+        h_macro = ans.words[0];
+        g_mic_h_macro = h_macro;
+        elish_log("mic-probe: MACRO vote rsp op=0x%x handle=0x%x\n", ans.opcode, h_macro);
+    } else {
+        elish_log("mic-probe: MACRO vote TIMEOUT\n");
+    }
+
+    vote.block_id = 2u; /* AFE_HW_AVTIMER_BLOCK */
+    if (elish_adsp_apr(APR_SVC_AFE, 0, 0, AFE_CMD_HW_VOTE, &vote, sizeof(vote), 1000, &ans)) {
+        elish_log("mic-probe: AVTIMER vote rsp op=0x%x handle=0x%x\n", ans.opcode, ans.words[0]);
+    }
+    vote.block_id = AFE_HW_DCODEC_BLOCK;
+    if (elish_adsp_apr(APR_SVC_AFE, 0, 0, AFE_CMD_HW_VOTE, &vote, sizeof(vote), 1000, &ans)) {
+        h_dcodec = ans.words[0];
+        g_mic_h_dcodec = h_dcodec;
+        elish_log("mic-probe: DCODEC vote rsp op=0x%x handle=0x%x\n", ans.opcode, h_dcodec);
+    } else {
+        elish_log("mic-probe: DCODEC vote TIMEOUT\n");
+    }
+
+    /* Configure LPASS LPI TLMM pins 0..2 (TX SWR) and 3..5 (RX SWR) to func 1 */
+    volatile u8 *lpi = (volatile u8 *)elish_map_io(LPASS_TLMM_PHYS, LPASS_TLMM_SIZE, FALSE);
+    if (lpi) {
+        static const u32 lpi_cfg[6] = { 0x04u, 0x06u, 0x06u, 0x04u, 0x06u, 0x06u };
+        u32 before0 = elish_rd32(lpi, 0x0000u), before3 = elish_rd32(lpi, 0x3000u);
+        for (u32 p = 0; p < 6; p++) {
+            elish_wr32(lpi, p * 0x1000u, lpi_cfg[p]);
+        }
+        elish_dsb();
+        elish_log("mic-probe: lpi_tlmm p0=0x%x->0x%x p3=0x%x->0x%x\n",
+                  before0, elish_rd32(lpi, 0x0000u), before3, elish_rd32(lpi, 0x3000u));
+        elish_unmap_io((void *)lpi, LPASS_TLMM_SIZE);
+    }
+
+    elish_log("mic-probe: clk tx_mclk=%u tx_npl=%u rx_mclk=%u rx_npl=%u va_mclk=%u va_2x=%u dcdc=%u im0=%u im1=%u\n",
+        afe_set_lpass_clk(AFE_CLK_TX_CORE_MCLK, 19200000u, 1),
+        afe_set_lpass_clk(AFE_CLK_TX_CORE_NPL,  19200000u, 1),
+        afe_set_lpass_clk(AFE_CLK_RX_CORE_MCLK, 19200000u, 1),
+        afe_set_lpass_clk(AFE_CLK_RX_CORE_NPL,  19200000u, 1),
+        afe_set_lpass_clk(AFE_CLK_VA_CORE_MCLK, 19200000u, 1),
+        afe_set_lpass_clk(AFE_CLK_VA_CORE_2X_MCLK, 19200000u, 1),
+        afe_set_lpass_clk(0x306u, 19200000u, 1),
+        afe_set_lpass_clk(0x307u, 19200000u, 1),
+        afe_set_lpass_clk(0x308u, 19200000u, 1));
+    volatile u8 *aon = (volatile u8 *)elish_map_io(0x033A0000ULL, 0x1000u, FALSE);
+    if (aon) {
+        elish_log("mic-probe: aoncc_gfm=0x%x\n", elish_rd32(aon, 0x0000u));
+        elish_unmap_io((void *)aon, 0x1000u);
+    }
+    volatile u8 *vam = (volatile u8 *)elish_map_io(VAMACRO_PHYS, MACRO_SIZE, FALSE);
+    if (vam) {
+        elish_wr32(vam, 0x0000u, elish_rd32(vam, 0x0000u) | 1u);
+        elish_wr32(vam, 0x0004u, elish_rd32(vam, 0x0004u) | 1u);
+        elish_wr32(vam, 0x0400u, 0x24u); /* VA TX0_PATH_CTL */
+        elish_wr32(vam, 0x0480u, 0x24u); /* VA TX1_PATH_CTL */
+        elish_log("mic-probe: vamacro mclk=0x%x fsgen=0x%x p0=0x%x\n",
+                  elish_rd32(vam, 0x0000u), elish_rd32(vam, 0x0004u), elish_rd32(vam, 0x0400u));
+        elish_unmap_io((void *)vam, MACRO_SIZE);
+    }
+
+    volatile u8 *tlmm_s = (volatile u8 *)elish_map_io(TLMM_SOUTH_PHYS, TLMM_SIZE, FALSE);
+    if (tlmm_s) {
+        elish_wr32(tlmm_s, GPIO_IO(WCD_RST_PIN), 0u);
+        elish_wr32(tlmm_s, GPIO_CFG(WCD_RST_PIN), CFG_OUTPUT);
+        elish_sleep_ms(20);
+        elish_wr32(tlmm_s, GPIO_IO(WCD_RST_PIN), 2u);
+        elish_sleep_ms(20);
+        elish_unmap_io((void *)tlmm_s, TLMM_SIZE);
+        elish_log("mic-probe: WCD9380 GPIO 32 reset pulsed\n");
+    }
+
+    /* Enable MCLK + SWR clock/reset inside rxmacro (0x03200000) and txmacro (0x03220000) */
+    volatile u8 *rxm = (volatile u8 *)elish_map_io(RXMACRO_PHYS, MACRO_SIZE, FALSE);
+    if (rxm) {
+        elish_wr32(rxm, 0x0100u, elish_rd32(rxm, 0x0100u) | 1u);
+        elish_wr32(rxm, 0x0104u, elish_rd32(rxm, 0x0104u) | 1u);
+        elish_wr32(rxm, 0x0108u, 2u);
+        elish_sleep_ms(1);
+        elish_wr32(rxm, 0x0108u, 1u);
+        elish_log("mic-probe: rxmacro mclk=0x%x swr=0x%x\n", elish_rd32(rxm, 0x0100u), elish_rd32(rxm, 0x0108u));
+        elish_unmap_io((void *)rxm, MACRO_SIZE);
+    }
+    volatile u8 *txm = (volatile u8 *)elish_map_io(TXMACRO_PHYS, MACRO_SIZE, FALSE);
+    if (txm) {
+        elish_wr32(txm, 0x0000u, elish_rd32(txm, 0x0000u) | 1u);
+        elish_wr32(txm, 0x0004u, elish_rd32(txm, 0x0004u) | 1u);
+        elish_wr32(txm, 0x0008u, 2u);
+        elish_sleep_ms(1);
+        elish_wr32(txm, 0x0008u, 1u);
+        elish_log("mic-probe: txmacro mclk=0x%x fs=0x%x swr=0x%x\n", elish_rd32(txm, 0x0000u), elish_rd32(txm, 0x0004u), elish_rd32(txm, 0x0008u));
+        elish_unmap_io((void *)txm, MACRO_SIZE);
+    }
+
+    static const struct { const char *name; u64 pa; } swrs[2] = {
+        { "swr1(RX)", SWR1_PHYS }, { "swr2(TX)", SWR2_PHYS }
+    };
+    for (u32 b = 0; b < 2; b++) {
+        volatile u8 *swr = (volatile u8 *)elish_map_io(swrs[b].pa, SWR_SIZE, FALSE);
+        if (!swr) { elish_log("mic-probe: %s map failed\n", swrs[b].name); continue; }
+        u32 ver = elish_rd32(swr, 0x00u);
+        u32 par = elish_rd32(swr, 0x100u);
+        elish_wr32(swr, 0x04u, elish_rd32(swr, 0x04u) | 1u);
+        elish_wr32(swr, 0x101Cu, (b == 1 ? (1u << 3) : 0u) | 0u | (1u << 16));
+        elish_wr32(swr, 0x1048u, (elish_rd32(swr, 0x1048u) & ~(0x1Fu << 17)) | (0x1Fu << 17));
+        elish_wr32(swr, 0x500u, 1u);
+        elish_wr32(swr, 0x1044u, 2u); /* SWRM_MCP_BUS_CLK_START */
+        elish_sleep_ms(50);
+        u32 csts = elish_rd32(swr, 0x14u);
+        u32 msts = elish_rd32(swr, 0x104Cu);
+        u32 slv  = elish_rd32(swr, 0x1090u);
+        elish_log("mic-probe: %s ver=0x%x params=0x%x csts=0x%x msts=0x%x slv_sts=0x%x\n",
+                  swrs[b].name, ver, par, csts, msts, slv);
+        for (u32 m = 0; m < 4; m++) {
+            u32 id1 = elish_rd32(swr, 0x530u + 8u * m);
+            u32 id2 = elish_rd32(swr, 0x534u + 8u * m);
+            if (id1 || id2) elish_log("mic-probe: %s dev[%u] id1=0x%08x id2=0x%08x\n", swrs[b].name, m, id1, id2);
+        }
+        if (b == 1 && (slv & 0xCu) != 0) {
+            /* swr2(TX) dev_num = 1 enumerated: configure WCD9380 + TX_CODEC_DMA_TX_3 */
+            #define SWR_WR(r, v) do { elish_wr32(swr, 0x300u, ((u32)(r) & 0xFFFFu) | (1u << 20) | (((u32)(v) & 0xFFu) << 24)); elish_spin_us(150); } while (0)
+            u8 cid = 1;
+            u32 r_ch1 = 0, r_mux = 0;
+            elish_wr32(swr, 0x304u, 0x300Eu | ((u32)cid << 16) | (1u << 20));
+            for (u32 t = 0; t < 20; t++) { elish_spin_us(50); u32 v = elish_rd32(swr, 0x318u); if (((v >> 8) & 0xFu) == cid) { r_ch1 = v & 0xFFu; break; } }
+            cid = 2;
+            elish_wr32(swr, 0x304u, 0x3127u | ((u32)cid << 16) | (1u << 20));
+            for (u32 t = 0; t < 20; t++) { elish_spin_us(50); u32 v = elish_rd32(swr, 0x318u); if (((v >> 8) & 0xFu) == cid) { r_mux = v & 0xFFu; break; } }
+            elish_log("mic: wcd9380 pre ch1=0x%02x mux=0x%02x\n", r_ch1, r_mux);
+
+            /* Enable WCD9380 ANA_BIAS + TX clocks, MICBIAS1-4 (2.75V), ADC4=INP5, ADC1/ADC4 vol=20 */
+            SWR_WR(0x3001u, 0xC0u); /* WCD938X_ANA_BIAS: PRECHRG + ANALOG_BIAS_EN */
+            elish_sleep_ms(10);
+            SWR_WR(0x3001u, 0x40u); /* WCD938X_ANA_BIAS: ANALOG_BIAS_EN */
+            SWR_WR(0x3405u, 0x33u); /* WCD938X_DIGITAL_SWR_TX_CLK_RATE: 2.4MHz bank0+bank1 */
+            SWR_WR(0x3410u, 0x33u); /* WCD938X_DIGITAL_CDC_TX_ANA_MODE_0_1: TXD0+TXD1=NORMAL */
+            SWR_WR(0x3411u, 0x33u); /* WCD938X_DIGITAL_CDC_TX_ANA_MODE_2_3: TXD2+TXD3=NORMAL */
+            SWR_WR(0x3408u, 0x38u); /* WCD938X_DIGITAL_CDC_ANA_CLK_CTL: TX_CLK + DIV2 + DIV4 */
+            SWR_WR(0x3409u, 0xFFu); /* WCD938X_DIGITAL_CDC_DIG_CLK_CTL: TXD0..3_CLK_EN */
+            SWR_WR(0x3417u, 0x1Eu); /* WCD938X_DIGITAL_CDC_ANA_TX_CLK_CTL */
+            SWR_WR(0x3022u, 0x63u); /* ANA_MICB1 = EN + 2.75V */
+            SWR_WR(0x3023u, 0x63u); /* ANA_MICB2 */
+            SWR_WR(0x3024u, 0x63u); /* ANA_MICB3 */
+            SWR_WR(0x3025u, 0x63u); /* ANA_MICB4 */
+            SWR_WR(0x3127u, 0x20u); /* TX_NEW_AMIC_MUX_CFG: ADC4=INP5 */
+            SWR_WR(0x300Eu, 0x14u); /* ANA_TX_CH1: ADC1 vol=20, HPF1_INIT=0 */
+            SWR_WR(0x300Fu, 0x14u); /* ANA_TX_CH2: ADC2 vol=20, HPF2_INIT=0 */
+            SWR_WR(0x3010u, 0x14u); /* ANA_TX_CH3: ADC3 vol=20 */
+            SWR_WR(0x3011u, 0x14u); /* ANA_TX_CH4: ADC4 vol=20, HPF3/4_INIT=0 */
+
+            /* Read back to verify SWR_WR landed */
+            u32 rb_bias = 0, rb_clk = 0, rb_ch1 = 0;
+            elish_wr32(swr, 0x304u, 0x3001u | (3u << 16) | (1u << 20));
+            for (u32 t = 0; t < 20; t++) { elish_spin_us(50); u32 v = elish_rd32(swr, 0x318u); if (((v >> 8) & 0xFu) == 3u) { rb_bias = v & 0xFFu; break; } }
+            elish_wr32(swr, 0x304u, 0x3408u | (4u << 16) | (1u << 20));
+            for (u32 t = 0; t < 20; t++) { elish_spin_us(50); u32 v = elish_rd32(swr, 0x318u); if (((v >> 8) & 0xFu) == 4u) { rb_clk = v & 0xFFu; break; } }
+            elish_wr32(swr, 0x304u, 0x300Eu | (5u << 16) | (1u << 20));
+            for (u32 t = 0; t < 20; t++) { elish_spin_us(50); u32 v = elish_rd32(swr, 0x318u); if (((v >> 8) & 0xFu) == 5u) { rb_ch1 = v & 0xFFu; break; } }
+            elish_log("mic: wcd9380 post bias=0x%02x clk=0x%02x ch1=0x%02x\n", rb_bias, rb_clk, rb_ch1);
+
+            /* Set 16-bit word length (0x0n03 = 15) + enable WCD9380 SoundWire slave TX ports (DP1/DP2/DP4/DP5) */
+            SWR_WR(0x0103u, 0x0Fu); SWR_WR(0x0105u, 0x03u); SWR_WR(0x0120u, 0x03u); SWR_WR(0x0122u, 0x01u); SWR_WR(0x0124u, 0x01u);
+            SWR_WR(0x0203u, 0x0Fu); SWR_WR(0x0205u, 0x03u); SWR_WR(0x0220u, 0x03u); SWR_WR(0x0222u, 0x01u); SWR_WR(0x0224u, 0x02u);
+            SWR_WR(0x0403u, 0x0Fu); SWR_WR(0x0405u, 0x01u); SWR_WR(0x0420u, 0x01u); SWR_WR(0x0422u, 0x01u); SWR_WR(0x0424u, 0x03u);
+            SWR_WR(0x0503u, 0x0Fu); SWR_WR(0x0505u, 0x02u); SWR_WR(0x0520u, 0x02u); SWR_WR(0x0522u, 0x03u); SWR_WR(0x0524u, 0x01u);
+            /* Write Bank 1 + master DP_BLOCK_CTRL_1 (15 = 16-bit) & DP_PORT_CTRL_BANK */
+            SWR_WR(0x0130u, 0x03u); SWR_WR(0x0132u, 0x01u); SWR_WR(0x0134u, 0x01u);
+            SWR_WR(0x0230u, 0x03u); SWR_WR(0x0232u, 0x01u); SWR_WR(0x0234u, 0x02u);
+            SWR_WR(0x0430u, 0x01u); SWR_WR(0x0432u, 0x01u); SWR_WR(0x0434u, 0x03u);
+            SWR_WR(0x0530u, 0x02u); SWR_WR(0x0532u, 0x03u); SWR_WR(0x0534u, 0x01u);
+            elish_wr32(swr, 0x105Cu, (1u << 3) | 0u | (1u << 16)); /* FRAME_CTRL_BANK 1: 48x4 */
+            elish_wr32(swr, 0x112Cu, 0x0Fu); elish_wr32(swr, 0x122Cu, 0x0Fu);
+            elish_wr32(swr, 0x132Cu, 0x0Fu); elish_wr32(swr, 0x142Cu, 0x0Fu);
+            elish_wr32(swr, 0x1124u, 0x03000101u); elish_wr32(swr, 0x1128u, 0x0u);
+            elish_wr32(swr, 0x1164u, 0x03000101u); elish_wr32(swr, 0x1168u, 0x0u);
+            elish_wr32(swr, 0x1224u, 0x03000201u); elish_wr32(swr, 0x1228u, 0x0u);
+            elish_wr32(swr, 0x1264u, 0x03000201u); elish_wr32(swr, 0x1268u, 0x0u);
+            elish_wr32(swr, 0x1324u, 0x01000301u); elish_wr32(swr, 0x1328u, 0x0u);
+            elish_wr32(swr, 0x1364u, 0x01000301u); elish_wr32(swr, 0x1368u, 0x0u);
+            elish_wr32(swr, 0x1424u, 0x02000103u); elish_wr32(swr, 0x1428u, 0x0u);
+            elish_wr32(swr, 0x1464u, 0x02000103u); elish_wr32(swr, 0x1468u, 0x0u);
+            /* Broadcast SCP_CTRL (0x40) = 0x20 to dev 0xF (bank switch) */
+            elish_wr32(swr, 0x300u, 0x0040u | (0xFu << 20) | (0x20u << 24));
+            elish_sleep_ms(5);
+            elish_log("mic: swr2 post_bs msts=0x%x csts=0x%x\n",
+                      elish_rd32(swr, 0x104Cu), elish_rd32(swr, 0x14u));
+            u32 dp1ps = 0xFF, dp2ps = 0xFF;
+            elish_wr32(swr, 0x304u, 0x0104u | (6u << 16) | (1u << 20));
+            for (u32 t = 0; t < 20; t++) { elish_spin_us(50); u32 v = elish_rd32(swr, 0x318u); if (((v >> 8) & 0xFu) == 6u) { dp1ps = v & 0xFFu; break; } }
+            elish_wr32(swr, 0x304u, 0x0204u | (7u << 16) | (1u << 20));
+            for (u32 t = 0; t < 20; t++) { elish_spin_us(50); u32 v = elish_rd32(swr, 0x318u); if (((v >> 8) & 0xFu) == 7u) { dp2ps = v & 0xFFu; break; } }
+            elish_log("mic: swr2 msts=0x%x p1=0x%x p2=0x%x dp1ps=0x%x dp2ps=0x%x din1=0x%x din2=0x%x\n",
+                      elish_rd32(swr, 0x104Cu), elish_rd32(swr, 0x1124u), elish_rd32(swr, 0x1224u),
+                      dp1ps, dp2ps, elish_rd32(swr, 0x1054u), elish_rd32(swr, 0x1154u));
+            #undef SWR_WR
+        }
+        elish_unmap_io((void *)swr, SWR_SIZE);
+    }
+
+    /* Configure TX macro DEC0 (ADC3->ADC4) & DEC1 (ADC0->ADC1) */
+    txm = (volatile u8 *)elish_map_io(TXMACRO_PHYS, MACRO_SIZE, FALSE);
+    if (txm) {
+        elish_wr32(txm, 0x00D0u, 0x00u); /* CDC_TX_TOP_CSR_SWR_AMIC0_CTL */
+        elish_wr32(txm, 0x00D4u, 0x00u); /* CDC_TX_TOP_CSR_SWR_AMIC1_CTL */
+        elish_wr32(txm, 0x0100u, 0x01u); /* ADC_MUX0_CFG0: SMIC0=ADC1 */
+        elish_wr32(txm, 0x0104u, 0x00u); /* ADC_MUX0_CFG1: DEC0=SWR_MIC */
+        elish_wr32(txm, 0x0108u, 0x02u); /* ADC_MUX1_CFG0: SMIC1=ADC2 */
+        elish_wr32(txm, 0x010Cu, 0x00u); /* ADC_MUX1_CFG1: DEC1=SWR_MIC */
+        elish_wr32(txm, 0x0110u, 0x03u); /* ADC_MUX2_CFG0: SMIC2=ADC3 */
+        elish_wr32(txm, 0x0114u, 0x00u); /* ADC_MUX2_CFG1: DEC2=SWR_MIC */
+        elish_wr32(txm, 0x0118u, 0x04u); /* ADC_MUX3_CFG0: SMIC3=ADC4 */
+        elish_wr32(txm, 0x011Cu, 0x00u); /* ADC_MUX3_CFG1: DEC3=SWR_MIC */
+        elish_wr32(txm, 0x0400u, 0x24u); /* TX0_PATH_CTL: CLK_EN (BIT 5), unmuted */
+        elish_wr32(txm, 0x0480u, 0x24u); /* TX1_PATH_CTL: CLK_EN (BIT 5), unmuted */
+        elish_wr32(txm, 0x0500u, 0x24u); /* TX2_PATH_CTL */
+        elish_wr32(txm, 0x0580u, 0x24u); /* TX3_PATH_CTL */
+        elish_wr32(txm, 0x0088u, 0x60u); /* CDC_TX_TOP_CSR_SWR_CTRL */
+        elish_wr32(txm, 0x0418u, elish_rd32(txm, 0x0418u) & ~1u); /* TX0_PATH_SEC2 */
+        elish_wr32(txm, 0x0498u, elish_rd32(txm, 0x0498u) & ~1u); /* TX1_PATH_SEC2 */
+        elish_log("mic: txmacro p0=0x%x p1=0x%x cfg0=0x%x sec2=0x%x top=0x%x swrctl=0x%x\n",
+                  elish_rd32(txm, 0x0400u), elish_rd32(txm, 0x0480u),
+                  elish_rd32(txm, 0x0404u), elish_rd32(txm, 0x0418u),
+                  elish_rd32(txm, 0x0080u), elish_rd32(txm, 0x0088u));
+        elish_unmap_io((void *)txm, MACRO_SIZE);
+    }
+
+    /* Open ADSP TX_CODEC_DMA (0xB021/0xB023/0xB025/0xB031) + MultiMedia2 (Session 2) */
+    do {
+        PHYSICAL_ADDRESS low = { 0 }, high, bound = { 0 };
+        high.QuadPart = 0xFFFFFFFFLL;
+        g_cap_dma_va = (u8 *)MmAllocateContiguousMemorySpecifyCache(49152u, low, high, bound, MmNonCached);
+        if (!g_cap_dma_va) break;
+        RtlZeroMemory(g_cap_dma_va, 49152u);
+        g_cap_dma_dsp_addr = (u64)MmGetPhysicalAddress(g_cap_dma_va).QuadPart | AUDIO_STREAM_BITS;
+
+        #pragma pack(push, 1)
+        struct { u16 pool, regions; u32 prop; u32 lo, hi, sz; } cmap = {
+            3, 1, 0, (u32)g_cap_dma_dsp_addr, (u32)(g_cap_dma_dsp_addr >> 32), 49152u
+        };
+        struct { u32 mod, param; u16 sz, rsv; } hdr;
+        struct { u32 ver, rate; u16 bits, fmt, ch, ch_mask; } cdc = { 1, RATE, 16, 0, 2, 3 };
+        #pragma pack(pop)
+        ELISH_APR_ANSWER cans;
+        if (!apr_cmd("ASM CAP MAP", APR_SVC_ASM, 0, ASM_CMD_MAP, &cmap, sizeof(cmap), ASM_RSP_MAP, &cans)) break;
+        g_cap_mapped = TRUE; g_cap_map_handle = cans.words[0];
+        elish_log("mic: cap map=0x%x addr=0x%llx\n", g_cap_map_handle, g_cap_dma_dsp_addr);
+
+        static const u16 cands[] = { 0xB021u, 0xB023u, 0xB025u, 0xB031u };
+        u8 pkt[64];
+        for (u32 ci = 0; ci < (u32)(sizeof(cands) / sizeof(cands[0])); ci++) {
+            u16 cap_port = cands[ci];
+            RtlZeroMemory(pkt, sizeof(pkt));
+            *(u16 *)pkt = cap_port;
+            *(u16 *)(pkt + 2) = (u16)(sizeof(hdr) + sizeof(cdc));
+            hdr.mod = AFE_MOD_I2S; hdr.param = AFE_PARAM_CDC_DMA; hdr.sz = sizeof(cdc); hdr.rsv = 0;
+            RtlCopyMemory(pkt + 16, &hdr, sizeof(hdr));
+            RtlCopyMemory(pkt + 16 + sizeof(hdr), &cdc, sizeof(cdc));
+            ELISH_APR_ANSWER ans;
+            if (!elish_adsp_apr(APR_SVC_AFE, 0, 0, AFE_CMD_SET_PARAM2, pkt, 16 + sizeof(hdr) + sizeof(cdc), 1000, &ans) ||
+                !(ans.opcode == APR_BASIC_RSP && ans.words[0] == AFE_CMD_SET_PARAM2 && ans.words[1] == 0)) {
+                elish_log("mic: probe port=0x%x err=%u\n", cap_port, ans.words[1]);
+                continue;
+            }
+            elish_log("mic: probe port=0x%x ACCEPTED\n", cap_port);
+            g_cap_port = cap_port;
+            u16 st[2] = { cap_port, 0 };
+            if (!apr_cmd("AFE CDC_DMA START", APR_SVC_AFE, 0, AFE_CMD_START, st, sizeof(st), 0, NULL)) continue;
+            g_cap_afe_on = TRUE;
+
+            #pragma pack(push, 1)
+            struct { u16 flags, mode, ep1, ep2; u32 topo; u16 ch, bits; u32 rate; u8 chmap[8]; } copen = {
+                0, 2, cap_port, 0xffff, 0x00010312u, 2, 16, RATE, { 1, 2, 0, 0, 0, 0, 0, 0 }
+            };
+            struct { u32 mat, sess; u16 sid, copps; u16 copp[2]; } croute = { 1, 1, SESSION_CAP, 1, { 0, 0 } };
+            struct { u32 flags, src, topo, enc; u16 bits, rsv; } crd = { 0, 0, 0x00010C68u, 0x00010DA5u, 16, 0 };
+            #pragma pack(pop)
+            u32 run[3] = { 0, 0, 0 };
+            if (apr_cmd("ADM CAP OPEN", APR_SVC_ADM, cap_port, ADM_CMD_OPEN_V5, &copen, sizeof(copen), ADM_RSP_OPEN_V5, &cans) &&
+                cans.words[0] == 0) {
+                g_cap_copp_open = TRUE; g_cap_copp = cans.words[1] & 0xffffu;
+                croute.copp[0] = (u16)g_cap_copp;
+                if (apr_cmd("ASM CAP OPEN_RD", APR_SVC_ASM, STREAM_PORT_CAP, ASM_CMD_OPEN_RD_V3, &crd, sizeof(crd), 0, NULL)) {
+                    g_cap_stream_open = TRUE;
+                    struct {
+                        u32 param_id, param_size, frames_per_buf, enc_cfg_blk_size;
+                        u16 ch, bits; u32 rate; u16 is_sig, rsv; u8 chmap[8];
+                    } enc = {
+                        ASM_PARAM_ENC_CFG, 28u, 0u, 20u, 2u, 16u, RATE, 1u, 0u, { 1, 2, 0, 0, 0, 0, 0, 0 }
+                    };
+                    if (apr_cmd("ADM CAP ROUTE", APR_SVC_ADM, 0, ADM_CMD_ROUTE_V5, &croute, sizeof(croute), 0, NULL) &&
+                        apr_cmd("ASM CAP ENC", APR_SVC_ASM, STREAM_PORT_CAP, ASM_CMD_ENCDEC_CFG, &enc, sizeof(enc), 0, NULL) &&
+                        apr_cmd("ASM CAP RUN", APR_SVC_ASM, STREAM_PORT_CAP, ASM_CMD_RUN_V2, run, sizeof(run), 0, NULL)) {
+                        u32 trd[5] = { (u32)g_cap_dma_dsp_addr, (u32)(g_cap_dma_dsp_addr >> 32), g_cap_map_handle, 3840u, 0u };
+                        ELISH_APR_ANSWER rans;
+                        BOOLEAN got = elish_adsp_apr(APR_SVC_ASM, STREAM_PORT_CAP, READ_TOKEN | 0u, ASM_CMD_READ_V2, trd, sizeof(trd), 250, &rans);
+                        elish_log("mic: sync read(0x%x) sz=3840 got=%u op=0x%x w0=0x%x w1=0x%x\n",
+                                  cap_port, got, got ? rans.opcode : 0, got ? rans.words[0] : 0, got ? rans.words[1] : 0);
+                        if (got && rans.opcode == ASM_EVT_RD_DONE_V2) {
+                            read_cap_peak();
+                            s32 pk12 = read_cap_peak();
+                            volatile u8 *txp = (volatile u8 *)elish_map_io(TXMACRO_PHYS, MACRO_SIZE, FALSE);
+                            s32 pk34 = -1, pkdm = -1;
+                            if (txp) {
+                                elish_wr32(txp, 0x0100u, 0x03u); elish_wr32(txp, 0x0108u, 0x04u);
+                                read_cap_peak();
+                                pk34 = read_cap_peak();
+                                elish_wr32(txp, 0x0100u, 0x00u); elish_wr32(txp, 0x0104u, 0x01u);
+                                elish_wr32(txp, 0x0108u, 0x10u); elish_wr32(txp, 0x010Cu, 0x01u);
+                                elish_wr32(txp, 0x0404u, 0x90u); elish_wr32(txp, 0x0484u, 0x90u);
+                                read_cap_peak();
+                                pkdm = read_cap_peak();
+                                elish_log("mic: mux probe adc12=%d adc34=%d txdmic=%d\n", pk12, pk34, pkdm);
+                                if (pkdm > pk12 && pkdm > pk34 && pkdm > 20) {
+                                    /* keep txdmic */
+                                } else if (pk34 > pk12 && pk34 > 20) {
+                                    elish_wr32(txp, 0x0404u, 0x10u); elish_wr32(txp, 0x0484u, 0x10u);
+                                    elish_wr32(txp, 0x0100u, 0x03u); elish_wr32(txp, 0x0104u, 0x00u);
+                                    elish_wr32(txp, 0x0108u, 0x04u); elish_wr32(txp, 0x010Cu, 0x00u);
+                                } else {
+                                    elish_wr32(txp, 0x0404u, 0x10u); elish_wr32(txp, 0x0484u, 0x10u);
+                                    elish_wr32(txp, 0x0100u, 0x01u); elish_wr32(txp, 0x0104u, 0x00u);
+                                    elish_wr32(txp, 0x0108u, 0x02u); elish_wr32(txp, 0x010Cu, 0x00u);
+                                }
+                                elish_unmap_io((void *)txp, MACRO_SIZE);
+                            }
+                            g_mic_ready = TRUE;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (g_cap_stream_open) { apr_cmd("ASM CAP CLOSE", APR_SVC_ASM, STREAM_PORT_CAP, ASM_CMD_CLOSE, NULL, 0, 0, NULL); g_cap_stream_open = FALSE; }
+            if (g_cap_copp_open)   { apr_cmd("ADM CAP CLOSE", APR_SVC_ADM, (u16)g_cap_copp, ADM_CMD_CLOSE_V5, NULL, 0, 0, NULL); g_cap_copp_open = FALSE; }
+            if (g_cap_afe_on)      { apr_cmd("AFE CAP STOP", APR_SVC_AFE, 0, AFE_CMD_STOP, st, sizeof(st), 0, NULL); g_cap_afe_on = FALSE; }
+        }
+        if (g_mic_ready) elish_log("mic: WCD9380 + port 0x%x capture READY\n", g_cap_port);
+    } while (0);
+    if (!g_mic_ready) elish_log("mic: capture path not ready (speakers unaffected)\n");
+
+    UNREFERENCED_PARAMETER(devote);
+}
+
 BOOLEAN elish_sound_open(void)
 {
     if (!g_play_lock_init) {
         KeInitializeMutex(&g_play_lock, 0);
         g_play_lock_init = TRUE;
     }
+    if (!g_cap_lock_init) {
+        KeInitializeMutex(&g_cap_lock, 0);
+        g_cap_lock_init = TRUE;
+    }
     if (g_hw_open) return TRUE;
+#if ELISH_DEBUG_LOG
     elish_log("sound: opening ADSP + MI2S2 + CS35L41\n");
-    if (!elish_adsp_start()) return FALSE;
-    elish_sleep_ms(300);
+#endif
+    if (!elish_adsp_start()) { elish_adsp_stop(); return FALSE; }
+    elish_sleep_ms(500);
     elish_adsp_set_events(asm_events);
-    if (!smmu_setup_audio_bypass() || !pins_enable() || !afe_start() || !stream_open_hw()) {
+    if (!smmu_setup_audio_bypass() || !pins_enable()) {
+        elish_sound_close();
+        return FALSE;
+    }
+    if (!afe_start()) {
+        elish_log("sound: retrying ADSP cold-start once...\n");
+        elish_adsp_stop();
+        elish_sleep_ms(300);
+        if (!elish_adsp_start()) { elish_adsp_stop(); pins_disable(); return FALSE; }
+        elish_sleep_ms(500);
+        elish_adsp_set_events(asm_events);
+        if (!afe_start()) {
+            elish_sound_close();
+            return FALSE;
+        }
+    }
+    if (!stream_open_hw()) {
         elish_sound_close();
         return FALSE;
     }
@@ -288,8 +780,13 @@ BOOLEAN elish_sound_open(void)
         elish_sound_close();
         return FALSE;
     }
+#if ELISH_MIC_BRINGUP
+    elish_mic_stage1_probe();
+#endif
     g_hw_open = TRUE;
+#if ELISH_DEBUG_LOG
     elish_log("sound: hardware ready for WaveRT playback\n");
+#endif
     return TRUE;
 }
 
@@ -323,6 +820,9 @@ static void PlaybackThread(PVOID ctx)
 {
     UNREFERENCED_PARAMETER(ctx);
     KeSetPriorityThread(KeGetCurrentThread(), LOW_REALTIME_PRIORITY);
+#if ELISH_DEBUG_LOG
+    elish_log("sound: playback thread started\n");
+#endif
 
     if (!elish_speaker_start()) {
         elish_log("sound: elish_speaker_start failed\n");
@@ -422,6 +922,109 @@ u64 elish_sound_get_position(void)
     return sz ? (pos % sz) : 0;
 }
 
+static void queue_cap_read(u32 p)
+{
+    u64 addr = g_cap_dma_dsp_addr + 8192u * p;
+    u32 rd[5] = { (u32)addr, (u32)(addr >> 32), g_cap_map_handle, 8192u, p };
+    elish_adsp_apr(APR_SVC_ASM, STREAM_PORT_CAP, READ_TOKEN | p, ASM_CMD_READ_V2, rd, sizeof(rd), 0, NULL);
+}
+
+static void CaptureThread(PVOID ctx)
+{
+    UNREFERENCED_PARAMETER(ctx);
+    KeSetPriorityThread(KeGetCurrentThread(), LOW_REALTIME_PRIORITY);
+    elish_log("mic: capture thread started\n");
+    InterlockedExchange(&g_cap_returned_mask, 0);
+    u32 write_off = 0;
+
+    for (u32 p = 1; p <= 2; p++) queue_cap_read(p);
+    u32 peak_logs = 0;
+
+    while (!InterlockedCompareExchange(&g_cap_stop, 0, 0)) {
+        elish_adsp_pump();
+        LONG back = InterlockedExchange(&g_cap_returned_mask, 0);
+        if (back) {
+            for (u32 p = 0; p < PERIODS; p++) {
+                if (!(back & (1 << p))) continue;
+                const u8 *src_buf = g_cap_dma_va + 8192u * p;
+                if (peak_logs < 3 || (peak_logs % 25u == 0u && peak_logs < 200u)) {
+                    const s16 *sp = (const s16 *)src_buf;
+                    s32 pk = 0;
+                    for (u32 i = 0; i < 8192u / 2u; i++) {
+                        s32 a = sp[i] < 0 ? -sp[i] : sp[i];
+                        if (a > pk) pk = a;
+                    }
+                    elish_log("mic: cap[%u] op=0x%x w0=0x%x w1=0x%x peak=%d\n",
+                              peak_logs, g_rd_evt_op, g_rd_evt_w0, g_rd_evt_w1, pk);
+                }
+                peak_logs++;
+                if (g_cap_cyclic_buf && g_cap_cyclic_size) {
+                    u32 off = write_off;
+                    u32 first = g_cap_cyclic_size - off;
+                    if (first >= 8192u) {
+                        RtlCopyMemory(g_cap_cyclic_buf + off, src_buf, 8192u);
+                        off += 8192u;
+                        if (off >= g_cap_cyclic_size) off = 0;
+                    } else {
+                        RtlCopyMemory(g_cap_cyclic_buf + off, src_buf, first);
+                        RtlCopyMemory(g_cap_cyclic_buf, src_buf + first, 8192u - first);
+                        off = 8192u - first;
+                    }
+                    write_off = off;
+                    InterlockedExchangeAdd64(&g_cap_pos, (LONG64)8192u);
+                }
+                if (!InterlockedCompareExchange(&g_cap_stop, 0, 0)) queue_cap_read(p);
+            }
+        }
+        elish_sleep_ms(2);
+    }
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+BOOLEAN elish_sound_start_capture(u8 *cyclic_buf, u32 cyclic_size)
+{
+    if (!g_hw_open || !g_mic_ready) return FALSE;
+    KeWaitForSingleObject(&g_cap_lock, Executive, KernelMode, FALSE, NULL);
+    if (g_cap_thread) {
+        KeReleaseMutex(&g_cap_lock, FALSE);
+        return TRUE;
+    }
+    g_cap_cyclic_buf = cyclic_buf;
+    g_cap_cyclic_size = cyclic_size;
+    InterlockedExchange64(&g_cap_pos, 0);
+    InterlockedExchange(&g_cap_stop, 0);
+    HANDLE th = NULL;
+    NTSTATUS st = PsCreateSystemThread(&th, THREAD_ALL_ACCESS, NULL, NULL, NULL, CaptureThread, NULL);
+    if (NT_SUCCESS(st)) {
+        ObReferenceObjectByHandle(th, THREAD_ALL_ACCESS, *PsThreadType, KernelMode, (PVOID *)&g_cap_thread, NULL);
+        ZwClose(th);
+    }
+    KeReleaseMutex(&g_cap_lock, FALSE);
+    return NT_SUCCESS(st);
+}
+
+void elish_sound_stop_capture(void)
+{
+    if (!g_cap_lock_init) return;
+    KeWaitForSingleObject(&g_cap_lock, Executive, KernelMode, FALSE, NULL);
+    if (g_cap_thread) {
+        InterlockedExchange(&g_cap_stop, 1);
+        KeWaitForSingleObject(g_cap_thread, Executive, KernelMode, FALSE, NULL);
+        ObDereferenceObject(g_cap_thread);
+        g_cap_thread = NULL;
+    }
+    g_cap_cyclic_buf = NULL;
+    g_cap_cyclic_size = 0;
+    KeReleaseMutex(&g_cap_lock, FALSE);
+}
+
+u64 elish_sound_get_capture_position(void)
+{
+    u64 pos = (u64)InterlockedCompareExchange64(&g_cap_pos, 0, 0);
+    u32 sz = g_cap_cyclic_size;
+    return sz ? (pos % sz) : 0;
+}
+
 void elish_sound_set_volume(s32 db_16_16, BOOLEAN muted)
 {
     /* Windows volume is in 1/65536 dB (-96*65536 .. 0). CS35L41 attenuation is in 1/8 dB (0 .. 816). */
@@ -441,13 +1044,24 @@ void elish_sound_set_volume(s32 db_16_16, BOOLEAN muted)
 
 void elish_sound_close(void)
 {
+    elish_sound_stop_capture();
     elish_sound_stop_playback();
     elish_speaker_shutdown();
-    if (g_stream_open) { apr_cmd("ASM CLOSE", APR_SVC_ASM, STREAM_PORT, ASM_CMD_CLOSE, NULL, 0, 0, NULL); g_stream_open = FALSE; }
-    if (g_copp_open)   { apr_cmd("ADM CLOSE", APR_SVC_ADM, (u16)g_copp, ADM_CMD_CLOSE_V5, NULL, 0, 0, NULL); g_copp_open = FALSE; }
-    if (g_mapped)      { u32 h = g_map_handle; apr_cmd("ASM UNMAP", APR_SVC_ASM, 0, ASM_CMD_UNMAP, &h, sizeof(h), 0, NULL); g_mapped = FALSE; }
-    if (g_afe_on)      { u16 st[2] = { AFE_PORT_TERT_MI2S, 0 }; apr_cmd("AFE STOP", APR_SVC_AFE, 0, AFE_CMD_STOP, st, sizeof(st), 0, NULL); g_afe_on = FALSE; }
+    BOOLEAN adsp_ok = TRUE;
+    if (g_stream_open) { if (!apr_cmd("ASM CLOSE", APR_SVC_ASM, STREAM_PORT, ASM_CMD_CLOSE, NULL, 0, 0, NULL)) adsp_ok = FALSE; g_stream_open = FALSE; }
+    if (g_copp_open)   { if (adsp_ok && !apr_cmd("ADM CLOSE", APR_SVC_ADM, (u16)g_copp, ADM_CMD_CLOSE_V5, NULL, 0, 0, NULL)) adsp_ok = FALSE; g_copp_open = FALSE; }
+    if (g_mapped)      { u32 h = g_map_handle; if (adsp_ok && !apr_cmd("ASM UNMAP", APR_SVC_ASM, 0, ASM_CMD_UNMAP, &h, sizeof(h), 0, NULL)) adsp_ok = FALSE; g_mapped = FALSE; }
+    if (g_afe_on)      { u16 st[2] = { AFE_PORT_TERT_MI2S, 0 }; if (adsp_ok && !apr_cmd("AFE STOP", APR_SVC_AFE, 0, AFE_CMD_STOP, st, sizeof(st), 0, NULL)) adsp_ok = FALSE; g_afe_on = FALSE; }
+    if (adsp_ok && g_mic_h_dcodec) { struct { u32 id, h; } d = { AFE_HW_DCODEC_BLOCK, g_mic_h_dcodec }; elish_adsp_apr(APR_SVC_AFE, 0, 0, AFE_CMD_HW_DEVOTE, &d, sizeof(d), 0, NULL); }
+    if (adsp_ok && g_mic_h_macro)  { struct { u32 id, h; } d = { AFE_HW_MACRO_BLOCK,  g_mic_h_macro  }; elish_adsp_apr(APR_SVC_AFE, 0, 0, AFE_CMD_HW_DEVOTE, &d, sizeof(d), 0, NULL); }
+    g_mic_h_dcodec = 0; g_mic_h_macro = 0;
     pins_disable();
+    if (g_cap_stream_open) { if (adsp_ok) apr_cmd("ASM CAP CLOSE", APR_SVC_ASM, STREAM_PORT_CAP, ASM_CMD_CLOSE, NULL, 0, 0, NULL); g_cap_stream_open = FALSE; }
+    if (g_cap_copp_open)   { if (adsp_ok) apr_cmd("ADM CAP CLOSE", APR_SVC_ADM, (u16)g_cap_copp, ADM_CMD_CLOSE_V5, NULL, 0, 0, NULL); g_cap_copp_open = FALSE; }
+    if (g_cap_mapped)      { u32 h = g_cap_map_handle; if (adsp_ok) apr_cmd("ASM CAP UNMAP", APR_SVC_ASM, 0, ASM_CMD_UNMAP, &h, sizeof(h), 0, NULL); g_cap_mapped = FALSE; }
+    if (g_cap_afe_on)      { u16 st[2] = { g_cap_port, 0 }; if (adsp_ok) apr_cmd("AFE CAP STOP", APR_SVC_AFE, 0, AFE_CMD_STOP, st, sizeof(st), 0, NULL); g_cap_afe_on = FALSE; }
+    g_mic_ready = FALSE;
+    if (g_cap_dma_va) { MmFreeContiguousMemorySpecifyCache(g_cap_dma_va, 49152u, MmNonCached); g_cap_dma_va = NULL; }
     if (g_dma_va) { MmFreeContiguousMemorySpecifyCache(g_dma_va, BUFFER_BYTES, MmNonCached); g_dma_va = NULL; }
     elish_adsp_stop();
     g_hw_open = FALSE;

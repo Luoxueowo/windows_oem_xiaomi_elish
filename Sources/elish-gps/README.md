@@ -16,13 +16,18 @@
 ## 3. 实现原理
 1. **上电与 1 秒握手窗口**：AG3335 从片内 SPI Flash 自动启动（BROM 115200 -> Bootloader 切换 921600 -> `gnss_demo` 固件）。驱动上电后在 900 ms 窗口内每 60 ms 发送一次 `$PAIR002*38`，收到 `$PAIR001,002,0*39` 应答后进入初始化。
 2. **运行时星座与语句配置**：依次发送 `$PAIR021*39`（查询版本）、`$PAIR066,1,1,1,1,0,0*3A`（开启 GPS+GLONASS+Galileo+BDS 四星系）、`$PAIR062,0..6,1`（开启 GGA/GLL/GSA/GSV/RMC/VTG/ZDA）、`$PAIR086,0*28`（关闭二进制调试流）与 `$PAIR003*39`（冷启动搜星）。
-3. **NMEA 过滤与虚拟串口**：后台线程轮询 GENI RX FIFO，丢弃 `$DACFOC_info` / `$TCFOC` / `$dopa` 等调试行，仅将 XOR 校验通过的 `$G*` 标准 NMEA 语句写入 `COMx` 环形缓冲区并实现完整的 Windows `IOCTL_SERIAL_*` 接口。
+3. **默认关闭与按需热启开关**：驱动默认处于省电关闭状态（不给 GNSS 上电也不轮询串口），轮询读取 `HKLM\SYSTEM\CurrentControlSet\Services\elish-gps\Parameters\Enabled`（缺省为 `0`）。当脚本将 `Enabled` 设为 `1` 后 1 秒内自动上电初始化；设回 `0` 后立即断电释放串口映射，无需重启或禁用设备。
+4. **NMEA 过滤与虚拟串口**：开启后后台线程轮询 GENI RX FIFO，丢弃 `$DACFOC_info` / `$TCFOC` / `$dopa` 等调试行，仅将 XOR 校验通过的 `$G*` 标准 NMEA 语句写入 `COMx` 环形缓冲区并实现完整的 Windows `IOCTL_SERIAL_*` 接口。
 
 ## 4. 日志路径与调试方法
 - **内核日志**：`DebugView` 过滤 `*elish-gps*`，可看到 `pm8150 gpio3 after`、`FW version: $PAIR021,...`、`ACK $PAIR002 ok` 及每 35 条一次的 NMEA 摘要。
+- **电源开关脚本**（默认关闭，开启后再测串口）：
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File "\\tsclient\C\Users\Administrator\Desktop\windows_oem_xiaomi_elish\Platform\Extensions\Scripts\elish-gps.ps1" on   # 开启（off 关闭 / status 查看）
+  ```
 - **串口测试脚本**：
   ```powershell
-  powershell -ExecutionPolicy Bypass -File "\\tsclient\C\Users\Administrator\Desktop\windows_oem_xiaomi_elish\Platform\Extensions\Scripts\elish-gps-test.ps1" -Seconds 15
+  powershell -ExecutionPolicy Bypass -File "\\tsclient\C\Users\Administrator\Desktop\windows_oem_xiaomi_elish\Platform\Extensions\Scripts\elish-gps.ps1" test -Seconds 15
   ```
 
 ## 5. 已知问题与注意事项

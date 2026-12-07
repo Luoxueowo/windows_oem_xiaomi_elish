@@ -158,12 +158,6 @@ if ($torchInf) {
     Install-InfPackage -InfPath $torchInf -StageOnlyMode:$StageOnly
 }
 
-Write-Host "=== 6. Registering silent ElishAudioFix logon task ===" -ForegroundColor Cyan
-$audioTaskScript = Join-Path $ScrDir "install-audio-fix-task.ps1"
-if (Test-Path $audioTaskScript) {
-    & $audioTaskScript
-}
-
 Write-Host "`n============================================================" -ForegroundColor Cyan
 if ($script:RebootRequired) {
     Write-Host "全部驱动已安装完成！以下驱动需要重启平板后生效：" -ForegroundColor Yellow

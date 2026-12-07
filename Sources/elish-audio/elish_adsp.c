@@ -763,7 +763,8 @@ BOOLEAN elish_adsp_apr(u8 svc, u16 port, u32 token, u32 opcode, const void *payl
     InterlockedExchange(&g_apr_answer_ready, 0);
     g_apr_waited_token = token;
     BOOLEAN ok = FALSE;
-    if (glink_send_apr(pkt, (u32)sizeof(*h) + len)) {
+    BOOLEAN sent = glink_send_apr(pkt, (u32)sizeof(*h) + len);
+    if (sent) {
         for (u32 w = 0; w < ms; w++) {
             elish_adsp_pump();
             if (InterlockedCompareExchange(&g_apr_answer_ready, 0, 1) == 1 && g_apr_answer.token == token) {
@@ -773,6 +774,10 @@ BOOLEAN elish_adsp_apr(u8 svc, u16 port, u32 token, u32 opcode, const void *payl
             }
             elish_sleep_ms(1);
         }
+    }
+    if (!ok) {
+        elish_log("adsp: apr fail svc=%u op=0x%x sent=%u open=%u broken=%u\n",
+                  svc, opcode, sent, g_glink.apr_ch.open, g_glink.broken);
     }
     g_apr_waited_token = 0;
     ExReleaseFastMutex(&g_apr_lock);
@@ -993,6 +998,7 @@ void elish_adsp_stop(void)
         smc_call(SCM_PAS_SHUTDOWN, SCM_ONE_VALUE, PAS_ADSP, 0, 0, &ans);
         g_dsp_started = FALSE;
         qmp_send("{class: image, res: load_state, name: adsp, val: off}");
+        elish_sleep_ms(200);
     }
     if (g_rails_asked) { rpmh_rails(0); g_rails_asked = FALSE; }
     elish_unmap_io((void *)g_smem, SMEM_SIZE);         g_smem = NULL;
