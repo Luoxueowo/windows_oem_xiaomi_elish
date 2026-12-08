@@ -1,0 +1,171 @@
+name: elish UEFI · 构建与发布
+run-name: 小米平板 5 Pro Wi-Fi · UEFI ${{ inputs.build_mode }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: 构建配置（RELEASE 常规版 / DEBUG 调试版）
+        required: true
+        type: choice
+        options:
+          - RELEASE
+          - DEBUG
+        default: RELEASE
+      changelog:
+        description: 本次更新日志（可选，多条用中文分号「；」分隔）
+        required: false
+        type: string
+      release_tag:
+        description: 发布标签（可选，留空按香港时间自动生成）
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: 01 · 构建并校验镜像
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    outputs:
+      upstream_sha: ${{ steps.package.outputs.sha }}
+      artifact_name: ${{ steps.package.outputs.artifact_name }}
+    env:
+      BUILD_MODE: ${{ inputs.build_mode }}
+      CLANGPDB_AARCH64_PREFIX: aarch64-linux-gnu-
+
+    steps:
+      - name: 检查发布标签
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [[ -n "$RELEASE_TAG" ]] && { [[ ! "$RELEASE_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || ! git check-ref-format "refs/tags/$RELEASE_TAG"; }; then
+            echo '::error::标签须以字母或数字开头，仅可包含字母、数字、点、下划线或短横线，且须为有效 Git 标签。'
+            exit 1
+          fi
+
+      - name: 获取 elish 平台文件
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: 获取 Mu-Silicium 源码及子模块
+        uses: actions/checkout@v7
+        with:
+          repository: Project-Silicium/Mu-Silicium
+          ref: main
+          path: Mu-Silicium-build
+          submodules: recursive
+          persist-credentials: false
+
+      - name: 应用 elish 平台配置
+        run: rsync -a --exclude='Mu-elish.img' Mu-Silicium/ Mu-Silicium-build/
+
+      - name: 安装交叉编译工具链
+        working-directory: Mu-Silicium-build
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            build-essential clang curl gcc-aarch64-linux-gnu gettext git gnupg \
+            lld llvm locales mono-devel nasm python3 python3-git python3-pip \
+            python3-venv uuid-dev
+          command -v llvm-objcopy
+          python3 -m pip install --break-system-packages -r pip-requirements.txt
+
+      - name: 编译 UEFI 并封装 Android boot 镜像
+        working-directory: Mu-Silicium-build
+        run: python3 build_uefi.py -d elish -r "$BUILD_MODE" -c
+
+      - name: 生成校验文件与构建摘要
+        id: package
+        working-directory: Mu-Silicium-build
+        run: |
+          test -s Mu-elish.img
+          sha256sum Mu-elish.img > Mu-elish.img.sha256
+          artifact="elish-uefi-${BUILD_MODE}-${GITHUB_RUN_NUMBER}-attempt-${GITHUB_RUN_ATTEMPT}"
+          echo "artifact_name=$artifact" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          {
+            printf '## elish UEFI · 镜像构建完成\n\n'
+            printf '| 构建配置 | 镜像 | 大小（字节） |\n| --- | --- | ---: |\n'
+            printf '| %s | `Mu-elish.img` | %s |\n\n' "$BUILD_MODE" "$(stat -c %s Mu-elish.img)"
+            printf '运行附件：`%s`（保留 30 天）。\n' "$artifact"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 保存镜像及 SHA-256 校验文件
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ steps.package.outputs.artifact_name }}
+          path: |
+            Mu-Silicium-build/Mu-elish.img
+            Mu-Silicium-build/Mu-elish.img.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: 02 · 发布固件与更新日志
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      BUILD_MODE: ${{ inputs.build_mode }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      CHANGELOG: ${{ inputs.changelog }}
+      UPSTREAM_SHA: ${{ needs.build.outputs.upstream_sha }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+
+    steps:
+      - name: 下载本次构建产物
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ needs.build.outputs.artifact_name }}
+          path: release-assets
+
+      - name: 核验镜像并发布 Release
+        working-directory: release-assets
+        run: |
+          sha256sum --check Mu-elish.img.sha256
+          epoch=$(date +%s)
+          timestamp=$(TZ=Asia/Hong_Kong date -d "@$epoch" '+%Y%m%d-%H%M%S')
+          release_time=$(TZ=Asia/Hong_Kong date -d "@$epoch" '+%F %T HKT')
+          tag="${RELEASE_TAG:-elish-uefi-${BUILD_MODE,,}-${timestamp}-run-${GITHUB_RUN_NUMBER}}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo '::error::该标签已有 Release，未覆盖既有发布。'
+            exit 1
+          fi
+          title="📦 小米平板 5 Pro Wi-Fi · elish UEFI | $BUILD_MODE"
+          repo_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          notes="$RUNNER_TEMP/release-notes.md"
+          {
+            printf '适用于 **小米平板 5 Pro Wi-Fi**（`elish` / `M2105K81AC`）的 Mu-Silicium UEFI 启动镜像。此附件不包含 Windows 安装介质。\n\n'
+            items=()
+            while IFS= read -r item; do
+              item="${item#"${item%%[![:space:]]*}"}"
+              item="${item%"${item##*[![:space:]]}"}"
+              [[ -z "$item" ]] || items+=("$item")
+            done <<< "${CHANGELOG//；/$'\n'}"
+            if (( ${#items[@]} )); then
+              printf '## 📝 本次更新\n\n'
+              printf -- '- %s\n' "${items[@]}"
+              printf '\n'
+            fi
+            printf '## 🔧 构建信息\n\n| 项目 | 详情 |\n| --- | --- |\n'
+            printf '| 配置 / 标签 | `%s` / `%s` |\n' "$BUILD_MODE" "$tag"
+            printf '| 发布时间 | %s |\n' "$release_time"
+            printf '| 平台源码 | [`%s`](%s/commit/%s) |\n' "${GITHUB_SHA:0:8}" "$repo_url" "$GITHUB_SHA"
+            printf '| Mu-Silicium 源码 | [`%s`](https://github.com/Project-Silicium/Mu-Silicium/commit/%s) |\n' "${UPSTREAM_SHA:0:8}" "$UPSTREAM_SHA"
+            printf '| 构建记录 | [运行 #%s](%s/actions/runs/%s) |\n' "$GITHUB_RUN_NUMBER" "$repo_url" "$GITHUB_RUN_ID"
+            printf '\n## 📥 下载与校验\n\n| 附件 | 用途 |\n| --- | --- |\n'
+            printf '| `Mu-elish.img` | UEFI 启动镜像（%s 字节） |\n' "$(stat -c %s Mu-elish.img)"
+            printf '| `Mu-elish.img.sha256` | 镜像的 SHA-256 校验文件 |\n\n'
+            printf 'SHA-256：`%s`\n\n' "$(cut -d ' ' -f 1 Mu-elish.img.sha256)"
+            printf '将两个附件下载到同一目录后验证：\n\n```bash\nsha256sum -c Mu-elish.img.sha256\n```\n\n'
+            printf '设备与安装说明：[%s](%s/blob/%s/Install/README.md)。\n' '查看此版本的安装指南' "$repo_url" "$GITHUB_SHA"
+          } > "$notes"
+          url=$(gh release create "$tag" Mu-elish.img Mu-elish.img.sha256 \
+            --target "$GITHUB_SHA" --title "$title" --notes-file "$notes")
+          printf '## 发布完成\n\n[%s](%s)\n' "$title" "$url" >> "$GITHUB_STEP_SUMMARY"

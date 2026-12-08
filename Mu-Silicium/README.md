@@ -30,12 +30,25 @@
 
 ## 编译说明 (Ubuntu 24.04 x64)
 
+### 使用 GitHub Actions 手动编译
+
+1. 打开 **Actions → elish UEFI · 构建与发布 → Run workflow**，选择要构建的分支和配置：`RELEASE`（默认）或 `DEBUG`。
+2. 本次更新日志可留空；留空时发布页不显示「本次更新」。如需填写，多条更新用中文分号 `；` 分隔，例如：`修复启动菜单按键响应；更新设备安装说明`，发布时会逐条展示。
+3. 可选填发布标签（如 `v1.2.0`）；留空时按构建配置、香港时间和运行编号生成。确认信息后点击 **Run workflow**。
+
+构建阶段会检出 Mu-Silicium 及其子模块，应用本仓库的平台文件并生成镜像。发布阶段会再次验证 SHA-256，再创建 Release。运行摘要提供发布页链接；发布页包含手填日志、两个源码版本、构建记录、镜像大小、下载与校验说明。运行页面的 **Artifacts** 也保留同一组文件 30 天。
+
+### 本地编译
+
 ```bash
 git clone --recursive https://github.com/Project-Silicium/Mu-Silicium.git
 cd Mu-Silicium
 # 将本目录下所有文件解压到 Mu-Silicium 根目录
-./setup_env.sh -d elish
+# Ubuntu 24.04 的工具链与 Python 依赖
+sudo apt-get update
+sudo apt-get install -y build-essential clang curl gcc-aarch64-linux-gnu gettext git gnupg lld llvm locales mono-devel nasm python3 python3-git python3-pip python3-venv uuid-dev
+python3 -m pip install --break-system-packages -r pip-requirements.txt
 python3 build_uefi.py -d elish -r RELEASE
 ```
 
-输出的可启动镜像为 `Mu-elish.img`（可通过 `fastboot flash boot_b Mu-elish.img` 刷入 `boot_a` 或 `boot_b` 分区）。
+输出的可启动镜像为 `Mu-elish.img`（可通过 `fastboot flash boot_a Mu-elish.img` 或 `fastboot flash boot_b Mu-elish.img` 刷入对应分区）。
