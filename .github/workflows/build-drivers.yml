@@ -1,0 +1,141 @@
+name: elish 驱动 · 构建与发布
+run-name: 小米平板 5 Pro Wi-Fi · Windows ARM64 驱动
+
+on:
+  workflow_dispatch:
+    inputs:
+      changelog:
+        description: 本次更新日志（可选，多条用中文分号「；」分隔）
+        type: string
+        required: false
+      release_tag:
+        description: 发布标签（可选，留空自动生成驱动专用标签）
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: 01 · 编译、测试签名与打包
+    runs-on: windows-2022
+    timeout-minutes: 90
+    outputs:
+      artifact: ${{ steps.package.outputs.artifact }}
+      thumbprint: ${{ steps.package.outputs.thumbprint }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: 检查发布标签
+        shell: bash
+        env:
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          if [[ -n "$TAG" ]]; then
+            [[ "$TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && git check-ref-format "refs/tags/$TAG" || { echo '::error::发布标签无效'; exit 1; }
+          fi
+
+      - name: 配置 Visual Studio 2022 MSBuild
+        uses: microsoft/setup-msbuild@v2
+        with:
+          vs-version: '[17.0,18.0)'
+
+      - name: 编译 Release ARM64 驱动
+        shell: pwsh
+        run: |
+          $kits = "${env:ProgramFiles(x86)}\Windows Kits\10"
+          $kit = Get-ChildItem "$kits\bin" -Directory | Where-Object {
+            (Test-Path "$($_.FullName)\x86\inf2cat.exe") -and
+            (Test-Path "$($_.FullName)\x64\signtool.exe") -and
+            (Test-Path "$kits\Lib\$($_.Name)\km\arm64\ntoskrnl.lib")
+          } | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          if (!$kit) { throw '缺少包含 ARM64 内核库、Inf2Cat 和 SignTool 的 Windows SDK/WDK。' }
+          Write-Host "Windows Kits: $($kit.Name)"
+          $env:PATH = "$($kit.FullName)\x64;$env:PATH"
+          $name = "elish-ci-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=$name" -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy NonExportable -HashAlgorithm SHA256
+          try {
+            & ./Install/build-all.ps1 -CertName $name
+            $exported = Get-PfxCertificate -FilePath ./Platform/Drivers/ElishTestDriverCert.cer
+            if ($exported.Thumbprint -ne $cert.Thumbprint) { throw '导出的公钥证书与本次签名不符。' }
+          } finally {
+            Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey
+          }
+
+      - name: 检查驱动清单并生成 ZIP
+        id: package
+        shell: pwsh
+        run: |
+          $files = git ls-files -- Platform/Drivers
+          if ($LASTEXITCODE -ne 0 -or !$files) { throw '无法读取驱动文件清单。' }
+          foreach ($path in $files) {
+            if (!(Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -eq 0) { throw "缺少驱动包文件：$path" }
+          }
+          $cert = Get-PfxCertificate -FilePath ./Platform/Drivers/ElishTestDriverCert.cer
+          foreach ($cat in Get-ChildItem ./Platform/Drivers -Recurse -Filter *.cat) {
+            if ((Get-AuthenticodeSignature $cat.FullName).SignerCertificate.Thumbprint -ne $cert.Thumbprint) { throw "目录签名不符：$($cat.Name)" }
+          }
+          $stage = New-Item -ItemType Directory "$env:RUNNER_TEMP/elish-package"
+          New-Item -ItemType Directory "$stage/Platform", "$stage/Install/tools" | Out-Null
+          Copy-Item Platform/Drivers "$stage/Platform/Drivers" -Recurse
+          Copy-Item Install/tools/elish_ca.reg "$stage/Install/tools/"
+          New-Item -ItemType Directory dist | Out-Null
+          $zip = 'elish-drivers-arm64.zip'
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/$zip" -CompressionLevel Optimal
+          $hash = (Get-FileHash "dist/$zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $zip" | Set-Content "dist/$zip.sha256" -Encoding ascii
+          "artifact=elish-drivers-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
+          "thumbprint=$($cert.Thumbprint)" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ steps.package.outputs.artifact }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: 02 · 发布驱动 ZIP
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: dist
+
+      - name: 校验并发布 Release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.release_tag }}
+          CHANGELOG: ${{ inputs.changelog }}
+          CERT_PRINT: ${{ needs.build.outputs.thumbprint }}
+        run: |
+          sha256sum --check elish-drivers-arm64.zip.sha256
+          unzip -tq elish-drivers-arm64.zip
+          tag="${TAG:-elish-drivers-$(date -u +%Y%m%d)-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}}"
+          notes="$RUNNER_TEMP/driver-notes.md"
+          repo="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          {
+            printf '适用于小米平板 5 Pro Wi-Fi（`elish`）的 Windows 11 ARM64 设备驱动包，不包含 UEFI 或 Windows 安装镜像。\n\n'
+            shown=false
+            while IFS= read -r item; do
+              [[ "$item" =~ [^[:space:]] ]] || continue
+              if [[ "$shown" == false ]]; then printf '## 📝 本次更新\n\n'; shown=true; fi
+              printf -- '- %s\n' "$item"
+            done <<< "${CHANGELOG//；/$'\n'}"
+            printf '\n## 📥 下载与校验\n\n`elish-drivers-arm64.zip` 包含 01–14 号驱动目录及配套测试公钥、离线证书注册表。\n\n'
+            printf 'SHA-256：`%s`\n\n' "$(cut -d ' ' -f 1 elish-drivers-arm64.zip.sha256)"
+            printf '**测试签名，非微软生产签名。** 每次构建使用独立证书，不要混用不同构建的驱动、证书或注册表。公钥证书指纹：`%s`。\n\n' "$CERT_PRINT"
+            printf '[构建源码](%s/commit/%s) · [构建记录](%s/actions/runs/%s) · [安装说明](%s/blob/%s/Install/README.md)\n' "$repo" "$GITHUB_SHA" "$repo" "$GITHUB_RUN_ID" "$repo" "$GITHUB_SHA"
+          } > "$notes"
+          url=$(gh release create "$tag" elish-drivers-arm64.zip elish-drivers-arm64.zip.sha256 \
+            --target "$GITHUB_SHA" --title '📦 小米平板 5 Pro Wi-Fi · Windows ARM64 驱动' --notes-file "$notes")
+          printf '[查看驱动 Release](%s)\n' "$url" >> "$GITHUB_STEP_SUMMARY"
