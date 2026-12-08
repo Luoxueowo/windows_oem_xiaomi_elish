@@ -25,6 +25,14 @@ cd C:\Users\Administrator\Desktop\windows_oem_xiaomi_elish\Install
 
 > 若跳过本部分，则默认直接使用仓库中已提供的预编译驱动、测试签名证书与 `Install\tools\elish_ca.reg`。
 
+### 使用 GitHub Actions 发布驱动 ZIP
+
+在 **Actions → elish 驱动 · 构建与发布 → Run workflow** 选择要编译的分支。更新日志可留空，多条用 `；` 分隔；标签留空会生成独立的 `elish-drivers-…` 标签，不影响 UEFI 发布。
+
+工作流在 `windows-2022` 上调用同一个 `build-all.ps1` 编译 `Release|ARM64` 并测试签名。成功后，从 **Releases** 下载 `elish-drivers-arm64.zip` 和同名 `.sha256` 校验文件。可用 `Get-FileHash .\elish-drivers-arm64.zip -Algorithm SHA256` 核对摘要。
+
+ZIP 仅含 `Platform\Drivers\`（01–14 号设备驱动及公开证书）和 `Install\tools\elish_ca.reg`，不是完整安装包。按下文安装时，把这两处文件覆盖到**同版本的完整项目目录**，继续使用项目里的 Kona 驱动、固件和安装脚本。每次构建使用新的临时测试签名证书，不属于微软生产签名；不要沿用上一次发布的证书。工作流不需要配置私钥 Secret，也不会将私钥打入 ZIP。
+
 ---
 
 ## 第三部分：制作全自动装机 PE 并全新安装 Windows 11

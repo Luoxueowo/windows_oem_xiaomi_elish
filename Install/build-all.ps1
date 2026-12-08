@@ -269,7 +269,7 @@ if (Test-Path $cerOutPath) {
         if ($i -lt $hexList.Count - 1) {
             [void]$sb.Append(",")
             if ((($i + 1) % 25) -eq 0) {
-                [void]$sb.Append("`r`n  ")
+                [void]$sb.Append("\`r`n  ")
             }
         }
     }
