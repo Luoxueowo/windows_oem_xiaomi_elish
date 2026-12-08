@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* Xiaomi Pad 5 Pro (elish) Windows 11 VHF HID Sensor Collection (HUTRR39 Usage Page 0x20)
- * Exposes 3D Accelerometer (Auto-Rotation), Gyrometer, Compass, Ambient Light, and Barometer
+ * Exposes 3D Accelerometer (Auto-Rotation), Gyrometer, Magnetometer, Compass, and Ambient Light
  * to Windows 11 inbox SensorsHidClassDriver (hidsensor.sys).
  */
 
@@ -122,15 +122,6 @@ static const UCHAR g_SensorHidDesc[] = {
     HID_SNS_INPUT_HDR,
     0x0A, 0xD1, 0x04,
     0x15, 0x00, 0x27, 0xFF, 0xFF, 0x01, 0x00, 0x55, 0x00, 0x75, 0x20, 0x95, 0x01, 0x81, 0x02,
-    0xC0,
-
-    /* ---- Report ID 5: Barometer / Pressure (0x31) ---- */
-    0x05, 0x20, 0x09, 0x31, 0xA1, 0x01,
-    0x85, HID_RPT_BARO,
-    HID_SNS_FEATURE_PROPS(0x31, 0x14),
-    HID_SNS_INPUT_HDR,
-    0x0A, 0x31, 0x04,
-    0x15, 0x00, 0x27, 0xFF, 0xFF, 0x03, 0x00, 0x55, 0x0B, 0x75, 0x20, 0x95, 0x01, 0x81, 0x02,
     0xC0
 };
 
@@ -241,7 +232,9 @@ static VOID EvtVhfGetFeature(PVOID Ctx, VHFOPERATIONHANDLE Op, PVOID Unused, PHI
 {
     UNREFERENCED_PARAMETER(Ctx); UNREFERENCED_PARAMETER(Unused);
     u8 id = Pkt->reportId;
+#if ELISH_SNS_DEBUG_LOG
     if (g_hid_feat_logs < 16) { g_hid_feat_logs++; elish_log("hid: GetFeature id=%u len=%u\n", id, Pkt->reportBufferLen); }
+#endif
     if (id >= 1 && id <= 6 && Pkt->reportBufferLen >= sizeof(HID_SNS_FEATURE)) {
         RtlCopyMemory(Pkt->reportBuffer, &g_Feat[id], sizeof(HID_SNS_FEATURE));
         VhfAsyncOperationComplete(Op, STATUS_SUCCESS);
@@ -254,7 +247,9 @@ static VOID EvtVhfSetFeature(PVOID Ctx, VHFOPERATIONHANDLE Op, PVOID Unused, PHI
 {
     UNREFERENCED_PARAMETER(Ctx); UNREFERENCED_PARAMETER(Unused);
     u8 id = Pkt->reportId;
+#if ELISH_SNS_DEBUG_LOG
     if (g_hid_feat_logs < 16) { g_hid_feat_logs++; elish_log("hid: SetFeature id=%u len=%u\n", id, Pkt->reportBufferLen); }
+#endif
     if (id >= 1 && id <= 6 && Pkt->reportBufferLen >= sizeof(HID_SNS_FEATURE)) {
         RtlCopyMemory(&g_Feat[id], Pkt->reportBuffer, sizeof(HID_SNS_FEATURE));
         g_Feat[id].report_id = id;
@@ -393,11 +388,6 @@ void elish_hid_submit_sensor(u32 kind, s32 v0, s32 v1, s32 v2)
         g_Last1[4].report_id = 4; g_Last1[4].sensor_state = 2; g_Last1[4].sensor_event = 4;
         g_Last1[4].val = (v0 > 0) ? (u32)(v0 / 1000) : 0u;
         HID_XFER_PACKET p = { (PUCHAR)&g_Last1[4], sizeof(HID_SNS_1VAL_IN), 4 };
-        st = VhfReadReportSubmit(g_Vhf, &p);
-    } else if (kind == HID_RPT_BARO) {
-        g_Last1[5].report_id = 5; g_Last1[5].sensor_state = 2; g_Last1[5].sensor_event = 4;
-        g_Last1[5].val = (v0 > 0) ? (u32)(v0 / 10) : 101325u;
-        HID_XFER_PACKET p = { (PUCHAR)&g_Last1[5], sizeof(HID_SNS_1VAL_IN), 5 };
         st = VhfReadReportSubmit(g_Vhf, &p);
     }
     if (g_HidLock) WdfSpinLockRelease(g_HidLock);

@@ -4,6 +4,14 @@
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
+
+# Use UTC date/time for DriverVer so Inf2Cat never rejects postdated local-time builds (22.9.7)
+# and every build has a strictly newer monotonic version: yy.MMdd.HHmm.ss
+$BuildUtc       = (Get-Date).ToUniversalTime()
+$BuildDate      = $BuildUtc.ToString("MM/dd/yyyy")
+$BuildVersion   = "{0}.{1}.{2}.{3}" -f [int]$BuildUtc.ToString("yy"), [int]$BuildUtc.ToString("MMdd"), [int]$BuildUtc.ToString("HHmm"), [int]$BuildUtc.ToString("ss")
+$BuildDriverVer = "$BuildDate,$BuildVersion"
+Write-Host "Build DriverVer (UTC): $BuildDriverVer" -ForegroundColor Cyan
 $SourcesDir = Join-Path $RepoRoot "Sources"
 $OutBase = Join-Path $RepoRoot "Platform\Drivers"
 
@@ -101,7 +109,11 @@ foreach ($d in $Drivers) {
                     $base = [System.IO.Path]::GetFileNameWithoutExtension($inf)
                     $subDst = Join-Path $dst $base
                     New-Item -ItemType Directory -Path $subDst -Force | Out-Null
-                    Copy-Item (Join-Path $src $inf) $subDst -Force
+                    $dstInf = Join-Path $subDst $inf
+                    Copy-Item (Join-Path $src $inf) $dstInf -Force
+                    $infText = [System.IO.File]::ReadAllText($dstInf)
+                    $infText = [regex]::Replace($infText, '(?im)^(\s*DriverVer\s*=\s*).*$', "`${1}$BuildDriverVer")
+                    [System.IO.File]::WriteAllText($dstInf, $infText, [System.Text.UTF8Encoding]::new($false))
 
                     $catName = "$base.cat"
                     $cdfPath = Join-Path $subDst "$base.cdf"
@@ -143,6 +155,15 @@ HashAlgorithms=SHA256
                         Copy-Item $stampedInf4 $dst -Force
                     } else {
                         Copy-Item $rawInf $dst -Force
+                    }
+                }
+
+                foreach ($inf in $d.Infs) {
+                    $dstInf = Join-Path $dst $inf
+                    if (Test-Path $dstInf) {
+                        $infText = [System.IO.File]::ReadAllText($dstInf)
+                        $infText = [regex]::Replace($infText, '(?im)^(\s*DriverVer\s*=\s*).*$', "`${1}$BuildDriverVer")
+                        [System.IO.File]::WriteAllText($dstInf, $infText, [System.Text.UTF8Encoding]::new($false))
                     }
                 }
 

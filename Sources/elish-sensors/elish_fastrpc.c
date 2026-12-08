@@ -367,8 +367,10 @@ static u32 g_write_ok = 0, g_rename_ok = 0, g_rev_seq = 0;
 
 void elish_fastrpc_log_stats(void)
 {
+#if ELISH_SNS_DEBUG_LOG
     elish_log("apps_std stats: rev=%u pend=%u fopen_ok=%u fopen_fail=%u stat_ok=%u stat_fail=%u write_ok=%u rename_ok=%u\n",
             g_rev_seq, g_next2_pending ? 1u : 0u, g_fopen_ok, g_fopen_fail, g_stat_ok, g_stat_fail, g_write_ok, g_rename_ok);
+#endif
 }
 
 static s32 std_open_file(const char *unix_path, const char *mode)
@@ -420,11 +422,15 @@ static s32 std_open_file(const char *unix_path, const char *mode)
     }
     if (!fdata) {
         g_fopen_fail++;
+#if ELISH_SNS_DEBUG_LOG
         if (g_fopen_fail <= 15) elish_log("apps_std: fopen FAIL '%s' mode='%s'\n", unix_path, mode ? mode : "");
+#endif
         return -1;
     }
     g_fopen_ok++;
+#if ELISH_SNS_DEBUG_LOG
     if (g_fopen_ok <= 5) elish_log("apps_std: fopen OK '%s' sz=%u mode='%s'\n", unix_path, fsz, mode ? mode : "");
+#endif
     for (s32 i = 1; i < MAX_FILES; i++) {
         if (!g_files[i].used) {
             g_files[i].used = TRUE;
@@ -501,7 +507,9 @@ static s32 dispatch_reverse_rpc(u32 handle, u32 sc, const u8 *in_raw, u32 in_raw
             } else if (name && RtlCompareMemory(name, "sns_registry", 13) == 13) {
                 h = SNS_REG_HANDLE; dlerr = 0;
             }
+#if ELISH_SNS_DEBUG_LOG
             elish_log("frpc: rev remotectl_open('%s') -> handle=0x%x dlerr=%d\n", name ? name : "", h, dlerr);
+#endif
             RtlCopyMemory(out_ptr[0], &h, 4);
             RtlCopyMemory(out_ptr[0] + 4, &dlerr, 4);
             return 0;
@@ -658,7 +666,9 @@ static s32 dispatch_reverse_rpc(u32 handle, u32 sc, const u8 *in_raw, u32 in_raw
     }
     case 15: { /* print_string */
         const char *s = (n_in >= 2 && in_ptr[1]) ? (const char *)in_ptr[1] : "";
+#if ELISH_SNS_DEBUG_LOG
         elish_log("slpi_dsp: %s\n", s);
+#endif
         return 0;
     }
     case 16: { /* getenv */
@@ -670,7 +680,9 @@ static s32 dispatch_reverse_rpc(u32 handle, u32 sc, const u8 *in_raw, u32 in_raw
         map_dsp_path(p, wp, 260);
         BOOLEAN is_dir = FALSE; u64 sz = 0;
         BOOLEAN ex = stat_nt_path(wp, &is_dir, &sz);
+#if ELISH_SNS_DEBUG_LOG
         elish_log("apps_std: fileExists('%s') -> %u\n", p, ex);
+#endif
         if (n_out >= 1 && out_len[0] >= 1) out_ptr[0][0] = ex ? 1 : 0;
         return 0;
     }
@@ -688,7 +700,9 @@ static s32 dispatch_reverse_rpc(u32 handle, u32 sc, const u8 *in_raw, u32 in_raw
                                    FILE_ATTRIBUTE_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN,
                                    FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0);
         if (!NT_SUCCESS(st)) {
+#if ELISH_SNS_DEBUG_LOG
             elish_log("apps_std: opendir('%s') failed 0x%x\n", p, (u32)st);
+#endif
             return 2;
         }
         for (u32 i = 1; i < MAX_DIRS; i++) {
@@ -696,7 +710,9 @@ static s32 dispatch_reverse_rpc(u32 handle, u32 sc, const u8 *in_raw, u32 in_raw
                 g_dirs[i].used = TRUE; g_dirs[i].hDir = h; g_dirs[i].first = TRUE;
                 u64 dh = i;
                 if (n_out >= 1 && out_len[0] >= 8) RtlCopyMemory(out_ptr[0], &dh, 8);
+#if ELISH_SNS_DEBUG_LOG
                 elish_log("apps_std: opendir('%s') -> dir=%u\n", p, i);
+#endif
                 return 0;
             }
         }
@@ -765,7 +781,9 @@ static s32 dispatch_reverse_rpc(u32 handle, u32 sc, const u8 *in_raw, u32 in_raw
                     map_dsp_path(b, wp, 260);
                     if (!stat_nt_path(wp, &is_dir, &sz)) {
                         g_stat_fail++;
+#if ELISH_SNS_DEBUG_LOG
                         if (g_stat_fail <= 10) elish_log("apps_std: stat FAIL '%s'\n", p);
+#endif
                         return 2;
                     }
                 }

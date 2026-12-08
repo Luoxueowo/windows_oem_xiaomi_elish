@@ -829,6 +829,18 @@ BOOLEAN elish_adsp_start(void)
         return FALSE;
     }
 
+    /* 1b. If ADSP was already left READY/HANDOVER from a prior boot, shut it down cleanly first */
+    {
+        struct smp2p tw_pre;
+        if (dsp_words(&tw_pre) && (dsp_state(&tw_pre) & (DSP_READY | DSP_HANDOVER))) {
+            u64 pre_ans = 0;
+            smc_call(SCM_PAS_SHUTDOWN, SCM_ONE_VALUE, PAS_ADSP, 0, 0, &pre_ans);
+            qmp_send("{class: image, res: load_state, name: adsp, val: off}");
+            elish_sleep_ms(80);
+            elish_log("adsp: cleared stale ADSP state (0x%x) before cold-start\n", dsp_state(&tw_pre));
+        }
+    }
+
     /* 2. PAS INIT_IMAGE + MEM_SETUP */
     PHYSICAL_ADDRESS low = { 0 }, high, bound = { 0 };
     high.QuadPart = 0xFFFFFFFFLL;
@@ -973,8 +985,8 @@ BOOLEAN elish_adsp_start(void)
     for (u32 ms = 0; ms < 5000; ms++) {
         elish_adsp_pump();
         if (g_glink.apr_ch.open) {
-            /* Give DSP a moment to send its initial intents */
-            elish_sleep_ms(50);
+            /* Give DSP a brief moment to send its initial intents */
+            elish_sleep_ms(20);
             elish_adsp_pump();
             return TRUE;
         }

@@ -105,6 +105,7 @@ typedef struct _DEV_CTX {
     volatile LONG dispWake;
     UCHAR *fwCache;
     ULONG fwCacheLen;
+    BOOLEAN initLogged;
 } DEV_CTX, *PDEV_CTX;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(DEV_CTX, GetCtx)
 static VOID BringUp(PDEV_CTX c);
@@ -338,7 +339,7 @@ static NTSTATUS CheckResetState(PDEV_CTX c, UCHAR want, ULONG tries)
     UCHAR b[6]; ULONG i;
     for (i = 0; i < tries; i++) {
         NvtRead(c, EVENT_BUF_ADDR | EV_RESET_COMPLETE, b, 5);
-        if (b[0] >= want && b[0] <= RESET_STATE_MAX) { LOG("reset state 0x%02X (want >= 0x%02X) after %lu", b[0], want, i); return STATUS_SUCCESS; }
+        if (b[0] >= want && b[0] <= RESET_STATE_MAX) { if (!c->initLogged) LOG("reset state 0x%02X (want >= 0x%02X) after %lu", b[0], want, i); return STATUS_SUCCESS; }
         KeStallExecutionProcessor(10000);
     }
     LOG("reset state timeout: %02X %02X %02X %02X %02X (want 0x%02X)", b[0], b[1], b[2], b[3], b[4], want);
@@ -542,13 +543,13 @@ VOID NtPoll(WDFTIMER t)
         LARGE_INTEGER now; KeQuerySystemTimePrecise(&now);
         if (now.QuadPart - c->lastRecover > 30000000LL) {
             c->lastRecover = now.QuadPart;
-            DiagLog("fwOk=0 retry -> BringUp");
+            if (!c->initLogged) DiagLog("fwOk=0 retry -> BringUp");
             BringUp(c);
         }
         goto rearm;
     }
     if (InterlockedExchange(&c->dispWake, 0) != 0) {
-        DiagLog("dispWake -> BringUp");
+        if (!c->initLogged) DiagLog("dispWake -> BringUp");
         BringUp(c);
         goto rearm;
     }
@@ -560,7 +561,7 @@ VOID NtPoll(WDFTIMER t)
             LARGE_INTEGER now; KeQuerySystemTimePrecise(&now);
             if (now.QuadPart - c->lastRecover > 30000000LL) {
                 c->lastRecover = now.QuadPart; c->deadPolls = 0;
-                DiagLog("readfail -> BringUp");
+                if (!c->initLogged) DiagLog("readfail -> BringUp");
                 BringUp(c);
                 if (!c->fwOk) c->fwOk = TRUE;
             }
@@ -590,9 +591,9 @@ VOID NtPoll(WDFTIMER t)
             CHAR dm[96];
             if (ffDead) RtlStringCbPrintfA(dm, sizeof(dm), "dead 0xFF (fw=%02X/%02X st=%08X) -> BringUp", fw[0], fw[1], fwst);
             else RtlStringCbPrintfA(dm, sizeof(dm), "dead 0x%02X -> BringUp", d[0]);
-            DiagLog(dm);
+            if (!c->initLogged) DiagLog(dm);
             c->lastRecover = now.QuadPart; c->recoveries++; c->deadPolls = 0; c->idleFfPolls = 0;
-            LOG("recover #%lu: %s - re-downloading firmware", c->recoveries, dm);
+            if (!c->initLogged) LOG("recover #%lu: %s - re-downloading firmware", c->recoveries, dm);
             {                          /* release any finger the OS still thinks is down */
                 ULONG m = 0;
                 RtlZeroMemory(&rep, sizeof(rep)); rep.rid = RID_TOUCH;
@@ -602,7 +603,7 @@ VOID NtPoll(WDFTIMER t)
                 c->lastFingers = 0;
             }
             BringUp(c);
-            LOG("recover #%lu: %s", c->recoveries, c->fwOk ? "firmware reloaded, polling resumes" : "FAILED (will retry)");
+            if (!c->initLogged) LOG("recover #%lu: %s", c->recoveries, c->fwOk ? "firmware reloaded, polling resumes" : "FAILED (will retry)");
             goto rearm;
         }
     }
@@ -611,15 +612,17 @@ VOID NtPoll(WDFTIMER t)
         if (now.QuadPart - last.QuadPart > 100000000LL) {
             ULONG k, same77 = 1, sameFF = 1, zero = 1;
             for (k = 1; k < 8; k++) { if (d[k] != 0x77) same77 = 0; if (d[k] != 0xFF) sameFF = 0; if (d[k]) zero = 0; }
-            LOG("hb: polls=%lu reads=%lu fail=%lu touches=%lu reports=%lu lifts=%lu dropped(no HID read)=%lu raw=%02X %02X %02X %02X %02X %02X %02X %02X%s%s%s",
-                c->hbPolls, c->hbReads, c->hbFail, c->hbTouch, c->hbReports, c->hbLift, c->hbDropped,
-                d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
-                same77 ? " [ESD/reset pattern 0x77]" : "", sameFF ? " [all FF: idle]" : "", zero ? " [zeros]" : "");
-            last = now;
-            if (c->hbDropped && now.QuadPart - c->lastDropDiag > 100000000LL) {
-                CHAR dm[96]; RtlStringCbPrintfA(dm, sizeof(dm), "readQ empty: dropped=%lu touches=%lu", c->hbDropped, c->hbTouch);
-                DiagLog(dm); c->lastDropDiag = now.QuadPart;
+            if (!c->initLogged) {
+                LOG("hb: polls=%lu reads=%lu fail=%lu touches=%lu reports=%lu lifts=%lu dropped(no HID read)=%lu raw=%02X %02X %02X %02X %02X %02X %02X %02X%s%s%s",
+                    c->hbPolls, c->hbReads, c->hbFail, c->hbTouch, c->hbReports, c->hbLift, c->hbDropped,
+                    d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+                    same77 ? " [ESD/reset pattern 0x77]" : "", sameFF ? " [all FF: idle]" : "", zero ? " [zeros]" : "");
+                if (c->hbDropped && now.QuadPart - c->lastDropDiag > 100000000LL) {
+                    CHAR dm[96]; RtlStringCbPrintfA(dm, sizeof(dm), "readQ empty: dropped=%lu touches=%lu", c->hbDropped, c->hbTouch);
+                    DiagLog(dm); c->lastDropDiag = now.QuadPart;
+                }
             }
+            last = now;
             c->hbPolls = c->hbReads = c->hbFail = c->hbTouch = c->hbReports = c->hbDropped = c->hbLift = 0;
         }
     }
@@ -799,21 +802,21 @@ static VOID BringUp(PDEV_CTX c)
     };
     UCHAR b[40]; ULONG i; NTSTATUS st;
     c->fwOk = FALSE;
-    { CHAR msg[96]; RtlStringCbPrintfA(msg, sizeof(msg), "BringUp start"); DiagLog(msg); }
+    if (!c->initLogged) { CHAR msg[96]; RtlStringCbPrintfA(msg, sizeof(msg), "BringUp start"); DiagLog(msg); }
     st = GeniInit(c);
-    { CHAR msg[96]; RtlStringCbPrintfA(msg, sizeof(msg), "GeniInit st=%08X", st); DiagLog(msg); }
+    if (!c->initLogged) { CHAR msg[96]; RtlStringCbPrintfA(msg, sizeof(msg), "GeniInit st=%08X", st); DiagLog(msg); }
     if (!NT_SUCCESS(st)) return;
     c->inited = TRUE;
     RtlZeroMemory(b, sizeof(b));
     st = NvtRead(c, 0x03F30E, b, 7);
-    { CHAR msg[128]; RtlStringCbPrintfA(msg, sizeof(msg), "chipid st=%08X: %02X %02X %02X %02X %02X %02X %02X", st, b[0], b[1], b[2], b[3], b[4], b[5], b[6]); DiagLog(msg); }
+    if (!c->initLogged) { CHAR msg[128]; RtlStringCbPrintfA(msg, sizeof(msg), "chipid st=%08X: %02X %02X %02X %02X %02X %02X %02X", st, b[0], b[1], b[2], b[3], b[4], b[5], b[6]); DiagLog(msg); }
     LOG("chip id @03F30E st=%08X: %02X %02X %02X %02X %02X %02X %02X", st, b[0], b[1], b[2], b[3], b[4], b[5], b[6]);
     /* Log chip ID for diagnostics; proceed to firmware download & CRC check */
 
     if (c->fwCache && c->fwCacheLen) {
         st = Download(c, c->fwCache, c->fwCacheLen);
-        { CHAR msg[96]; RtlStringCbPrintfA(msg, sizeof(msg), "fw[mem] len=%lu dl=%08X", c->fwCacheLen, st); DiagLog(msg); }
-        LOG("download from RAM cache len=%lu -> %08X", c->fwCacheLen, st);
+        if (!c->initLogged) { CHAR msg[96]; RtlStringCbPrintfA(msg, sizeof(msg), "fw[mem] len=%lu dl=%08X", c->fwCacheLen, st); DiagLog(msg); }
+        if (!c->initLogged) LOG("download from RAM cache len=%lu -> %08X", c->fwCacheLen, st);
         if (NT_SUCCESS(st)) c->fwOk = TRUE;
     } else {
         for (i = 0; i < RTL_NUMBER_OF(files) && !c->fwOk; i++) {
@@ -839,7 +842,7 @@ static VOID BringUp(PDEV_CTX c)
     RtlZeroMemory(b, sizeof(b));
     NvtRead(c, EVENT_BUF_ADDR | EV_FWINFO, b, 38);
     c->absX = (USHORT)((b[4] << 8) | b[5]); c->absY = (USHORT)((b[6] << 8) | b[7]);
-    { CHAR msg[128]; RtlStringCbPrintfA(msg, sizeof(msg), "fwinfo ver=%02X/%02X x=%u y=%u", b[0], b[1], c->absX, c->absY); DiagLog(msg); }
+    if (!c->initLogged) { CHAR msg[128]; RtlStringCbPrintfA(msg, sizeof(msg), "fwinfo ver=%02X/%02X x=%u y=%u", b[0], b[1], c->absX, c->absY); DiagLog(msg); }
     LOG("fw info: ver=%02X ~ver=%02X x_num=%u y_num=%u abs_x=%u abs_y=%u buttons=%u cascade=%u",
         b[0], b[1], b[2], b[3], c->absX, c->absY, b[10], b[33] & 1);
     c->lastFingers = 0; c->logBudget = 0; c->deadPolls = 0;
@@ -853,6 +856,7 @@ NTSTATUS NtD0Entry(WDFDEVICE dev, WDF_POWER_DEVICE_STATE prev)
     LOG("D0 entry (from D%d)", (int)prev - 1);
     if (!c->se) return STATUS_SUCCESS;
     BringUp(c);                        /* never fail start during bring-up */
+    c->initLogged = TRUE;
     c->polling = TRUE;
     if (c->poll) WdfTimerStart(c->poll, WDF_REL_TIMEOUT_IN_MS(200));
     LOG("polling started - touch the screen (hb build)");

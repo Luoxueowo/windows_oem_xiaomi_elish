@@ -271,7 +271,7 @@ STATIC VOID PcieInit (VOID)
       gBS->Stall (50);
       HsPhyMask (Phy2, 0x94, BIT1, BIT1);             /* CFG0: UTMI_PHY_CMN_CTRL_OVERRIDE_EN */
       HsPhyMask (Phy2, 0x50, BIT1, BIT1);             /* UTMI_CTRL5: POR */
-      HsPhyMask (Phy2, 0x54, (7u << 5), 0);           /* HS_PHY_CTRL_COMMON0: FSEL=0 */
+      HsPhyMask (Phy2, 0x54, (7u << 4), 0);           /* HS_PHY_CTRL_COMMON0: FSEL=0 (bits 6:4, keep bit7=0x88) */
       HsPhyMask (Phy2, 0x58, BIT5, BIT5);             /* HS_PHY_CTRL_COMMON1: PLLBTUNE */
       HsPhyMask (Phy2, 0xA0, 3u, 2u);                 /* REFCLK_CTRL: REFCLK_SEL_DEFAULT=2 */
       HsPhyMask (Phy2, 0x58, BIT4, BIT4);             /* HS_PHY_CTRL_COMMON1: VBUSVLDEXTSEL0 */
@@ -284,22 +284,22 @@ STATIC VOID PcieInit (VOID)
       HsPhyMask (Phy2, 0x64, BIT3, 0);                /* HS_PHY_CTRL2: SUSPEND_N_SEL=0 */
       HsPhyMask (Phy2, 0x94, BIT1, 0);                /* CFG0: UTMI_PHY_CMN_CTRL_OVERRIDE_EN=0 */
 
-      /* Switch USB30_SEC QSCRATCH (0x0A8F8800) to UTMI-as-PIPE clock (no SSPHY) & Host VBUS */
+      /* Switch USB30_SEC QSCRATCH (0x0A8F8800) to UTMI-as-PIPE clock (no SSPHY) matching Linux */
       UINTN Qs2 = (UINTN)0x0A8F8800ULL;
       MmioOr32  (Qs2 + 0x08, BIT8);                  /* PIPE_UTMI_CLK_DIS */
       gBS->Stall (200);
-      MmioOr32  (Qs2 + 0x08, BIT0 | BIT3);           /* PIPE_UTMI_CLK_SEL | PIPE3_PHYSTATUS_SW */
+      MmioOr32  (Qs2 + 0x08, BIT0 | BIT2 | BIT3);    /* PIPE_UTMI_CLK_SEL | alt_sel | PIPE3_PHYSTATUS_SW (0x0D) */
       gBS->Stall (200);
       MmioAnd32 (Qs2 + 0x08, ~BIT8);                 /* clear PIPE_UTMI_CLK_DIS */
       MmioAnd32 (Qs2 + 0x30, ~BIT24);                /* clear LANE0_PWR_PRESENT */
-      MmioAnd32 (Qs2 + 0x10, ~(BIT20 | BIT28));      /* clear UTMI_OTG_VBUS_VALID | SW_SESSVLD_SEL */
+      MmioWrite32 (Qs2 + 0x10, BIT28);               /* HS_PHY_CTRL: SW_SESSVLD_SEL=1, UTMI_OTG_VBUS_VALID=0 (0x10000000) */
 
-      /* Ensure DWC3_GUSB2PHYCFG(0) (0x0A80C200) is active (no SUSPENDUSB20 / ENBLSLPM) */
-      MmioAnd32 ((UINTN)0x0A80C200ULL, ~(BIT6 | BIT8));
-
-      UINT32 Gctl = MmioRead32 ((UINTN)0x0A80C110);
-      Gctl = (Gctl & ~(3u << 12)) | (1u << 12); /* PRTCAPDIR = Host */
-      MmioWrite32 ((UINTN)0x0A80C110, Gctl);
+      /* Match Linux DWC3 global/SOF/19.2MHz refclk registers for USB30_SEC (0x0A800000) */
+      MmioWrite32 ((UINTN)0x0A80C200ULL, 0x00102400u); /* GUSB2PHYCFG(0): active UTMI 8-bit, no SUSPENDUSB20/ENBLSLPM */
+      MmioWrite32 ((UINTN)0x0A80C110ULL, 0x00101000u); /* GCTL: PRTCAPDIR=Host | SOFITPSYNC */
+      MmioWrite32 ((UINTN)0x0A80C11CULL, 0x81001808u); /* GUCTL1: match Linux sm8250 */
+      MmioWrite32 ((UINTN)0x0A80C12CULL, 0x0D014802u); /* GUCTL: REFCLKPER=52ns (19.2MHz) + USBHSTINAUTORETRYEN */
+      MmioWrite32 ((UINTN)0x0A80C630ULL, 0x8C80C8A0u); /* GFLADJ: 19.2MHz SOF/ITP frame length calibration */
       DEBUG ((EFI_D_ERROR, "PcieInit: USB30_SEC + hsphy2 powered on, GSNPSID=0x%08x\n", MmioRead32 ((UINTN)0x0A80C120)));
     }
   }

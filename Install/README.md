@@ -4,6 +4,7 @@
 
 1. **硬件与环境**：
    - 小米平板 5 Pro (Wi-Fi 版 `M2105K81AC`)，已解锁 Bootloader；
+   - 请先自行操作平板内置存储分区（务必谨慎细心操作，建议新增`esp`、`linux`、`win`这3个分区）
    - (要自行编译驱动)一台 Windows 电脑，已安装 Visual Studio + WDK (`10.0.28000.0` 或兼容版本，ARM64 组件)；
    - （不使用项目提供的）原厂固件（`adsp.*`、`slpi.*`、`htbtfw20.tlv`、`htnv20.bin`、`sns_reg.conf` 等）以及 `Platform\Kona\` 平台通用驱动（`01..16`）。
 
@@ -35,7 +36,7 @@ cd C:\Users\Administrator\Desktop\windows_oem_xiaomi_elish\Install
 * 推荐使用无内置驱动版本[WinPE](https://drive.google.com/drive/folders/1-k4LwTuVw48e3Es_CIKPNf68CA9HXYRb)
 * 可在这里下载[Windows 11 arm64](https://arkt-7.github.io/woawin/)安装镜像
 
-## Ubuntu（推荐）
+## Ubuntu（推荐）可刷入[Ubuntu CLI系统](https://github.com/lgs3137/xiaomi-elish-linux/releases)内置安装系统镜像工具包
 * 确认你的`esp`分区挂载在`/boot`目录下，且剩余空间足够
 
 ```bash
@@ -104,7 +105,7 @@ sync
 sudo umount /mnt/win 2>/dev/null
 ```
 
-### 6. 重启系统，选择Windows 11引导，会自动开始进入WinPE系统，执行自动注入驱动，并修复下次引导进Windows系统分区
+### 6. 重启系统，选择Windows 11引导，会自动开始进入WinPE系统，执行自动注入驱动，并修复下次引导进Windows系统分区。
 
 ## Windows（可选）
 在工作机以**管理员身份**打开 PowerShell / CMD（假设工作机上 `boot.wim` 位于 `D:\PE\boot.wim`，挂载目录为 `D:\PE\mount`）：

@@ -25,14 +25,14 @@ cd C:\Users\Administrator\Desktop\windows_oem_xiaomi_elish\Install
     ```
 
 ### 驱动目录清单（01–13 安装优先顺序）
-1. `01_elish-pep\` — SM8250 电源管理（适配小米平板 5 Pro）
+1. `01_elish-pep\` — SM8250 电源管理
 2. `02_elish-pwr\` — QCA6390 电源/蓝牙 HCI + PCIe0 SMMU + 电池子设备总线
 3. `03_WLAN_QCA6390\` — QCA6390 PCIe Wi-Fi 驱动（**已内置小米平板 5 Pro 专属调频固件 `bdwlan.elf` 等**，依赖 `01_elish-pep` 与 `02_elish-pwr`）
-4. `04_elish-batt\` — PM8150B 电池电量计/15w、18w快充支持
+4. `04_elish-batt\` — PM8150B 电池电量计 + 15W + 18W快充支持
 5. `05_elish-backlight\` — KTZ8866 屏幕背光（支持 `\\.\ElishBacklight` 动态调光）
 6. `06_elish-touch\` — NT36523 250Hz 触控屏
 7. `07_elish-keyboard\` — 官方磁吸键盘下层过滤驱动
-8. `08_elish-audio\` — ADSP + 8× CS35L41 音频驱动
+8. `08_elish-audio\` — ADSP + 8× CS35L41 + WCD9380 扬声器与麦克风音频驱动
 9. `09_elish-sensors\` — SLPI + FastRPC + QMI + VHF HID 传感器中枢
 10. `10_elish-gps\` — 北斗/GPS 虚拟串口 (`ROOT\ELISH_GPS`)
 11. `11_elish-otg\` — USB-C 5V OTG 手动控制内核服务

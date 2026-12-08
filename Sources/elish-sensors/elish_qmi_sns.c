@@ -45,7 +45,6 @@ static SNS_TRACK g_sns[] = {
     { "gyro",          FALSE, FALSE, FALSE, 0, 0, 0 },
     { "mag",           FALSE, FALSE, FALSE, 0, 0, 0 },
     { "ambient_light", TRUE,  FALSE, FALSE, 0, 0, 0 },
-    { "pressure",      FALSE, FALSE, FALSE, 0, 0, 0 },
     { "proximity",     TRUE,  FALSE, FALSE, 0, 0, 0 },
 };
 #define NUM_SNS (sizeof(g_sns) / sizeof(g_sns[0]))
@@ -219,7 +218,9 @@ static void sns_query_suid(const char *dtype)
     pb_tag(&e, 2, 0); pb_varint(&e, 1); /* register_updates = true */
     pb_tag(&e, 3, 0); pb_varint(&e, 0); /* default_only = false */
     BOOLEAN ok = sns_send_req(0xababababababababULL, 0xababababababababULL, SNS_SUID_REQ, inner, e.pos);
+#if ELISH_SNS_DEBUG_LOG
     elish_log("sns: SUID_REQ '%s' ok=%u\n", dtype, ok);
+#endif
 }
 
 static void sns_subscribe(SNS_TRACK *t)
@@ -228,13 +229,17 @@ static void sns_subscribe(SNS_TRACK *t)
     t->subscribed = TRUE;
     if (t->on_change) {
         BOOLEAN ok = sns_send_req(t->suid_lo, t->suid_hi, SNS_STD_ON_CHANGE, NULL, 0);
+#if ELISH_SNS_DEBUG_LOG
         elish_log("sns: ON_CHANGE_CONFIG '%s' ok=%u\n", t->name, ok);
+#endif
     } else {
         u8 inner[16];
         PB_ENC e = { inner, 0, sizeof(inner) };
         pb_fixed32(&e, 1, 0x41200000u); /* 10.0f Hz */
         BOOLEAN ok = sns_send_req(t->suid_lo, t->suid_hi, SNS_STD_CONFIG, inner, e.pos);
+#if ELISH_SNS_DEBUG_LOG
         elish_log("sns: STD_CONFIG '%s' 10Hz ok=%u\n", t->name, ok);
+#endif
     }
 }
 
@@ -316,16 +321,17 @@ static void sns_handle_std_event(u64 suid_lo, u64 suid_hi, const u8 *buf, u32 le
             u64 st = 0; if (pb_read_varint(&d, &st)) status = (u32)st;
         } else if (!pb_skip(&d, w)) break;
     }
+#if ELISH_SNS_DEBUG_LOG
     if (t->samples <= 5) {
         elish_log("sns: DATA '%s' #%u n=%u st=%u v=[%d, %d, %d]\n",
                 t->name, t->samples, nvals, status, vals[0], vals[1], vals[2]);
     }
+#endif
     /* Forward live sample to Windows 11 VHF HID Sensor Collection */
     if (t->name[0] == 'a' && t->name[1] == 'c')      elish_hid_submit_sensor(1u, vals[0], vals[1], vals[2]);
     else if (t->name[0] == 'g')                      elish_hid_submit_sensor(2u, vals[0], vals[1], vals[2]);
     else if (t->name[0] == 'm')                      elish_hid_submit_sensor(3u, vals[0], vals[1], vals[2]);
     else if (t->name[0] == 'a' && t->name[1] == 'm') elish_hid_submit_sensor(4u, vals[0], vals[1], vals[2]);
-    else if (t->name[0] == 'p' && t->name[1] == 'r' && t->name[2] == 'e') elish_hid_submit_sensor(5u, vals[0], vals[1], vals[2]);
 }
 
 static void sns_handle_client_event_msg(const u8 *pb, u32 pb_len)
@@ -400,12 +406,16 @@ static void sns_handle_qmi(const u8 *data, u32 len)
             }
             p += tlen;
         }
+#if ELISH_SNS_DEBUG_LOG
         elish_log("sns: QMI RESP txn=%u mid=0x%x len=%u res=%u err=%u cid=%llx serr=%u\n",
                 txn, mid, mlen, qres, qerr, cid, serr);
+#endif
         return;
     }
     if (flags != QMI_FLAG_IND || (mid != QMI_SNS_REPORT_IND && mid != QMI_SNS_JUMBO_IND)) {
+#if ELISH_SNS_DEBUG_LOG
         elish_log("sns: QMI other fl=0x%x txn=%u mid=0x%x len=%u\n", flags, txn, mid, mlen);
+#endif
         return;
     }
 
@@ -484,7 +494,9 @@ static void tftp_handle(u32 snode, u32 sport, const u8 *data, u32 len)
 
         u32 fsz = 0;
         u8 *fbuf = elish_load_fw(rel, &fsz);
+#if ELISH_SNS_DEBUG_LOG
         elish_log("tftp: RRQ '%s' -> '%s' found=%u sz=%u\n", fname, rel, fbuf != NULL, fsz);
+#endif
         if (!fbuf) {
             tftp_send_error(snode, sport, 1, "File not found");
             return;
@@ -551,7 +563,9 @@ static void tftp_handle(u32 snode, u32 sport, const u8 *data, u32 len)
             tftp_send_block();
         }
     } else {
+#if ELISH_SNS_DEBUG_LOG
         elish_log("tftp: op=%u from %u:%u len=%u\n", op, snode, sport, len);
+#endif
     }
 }
 
@@ -586,7 +600,9 @@ void elish_sns_on_qrtr(u32 type, u32 snode, u32 sport, u32 dport, const u8 *payl
     } else if (type == QRTR_TYPE_DATA) {
         if (dport == LOCAL_SNS_PORT) sns_handle_qmi(payload, len);
         else if (dport == LOCAL_TFTP_PORT) tftp_handle(snode, sport, payload, len);
+#if ELISH_SNS_DEBUG_LOG
         else elish_log("sns: unhandled QRTR DATA %u:%u -> :%u len=%u\n", snode, sport, dport, len);
+#endif
     }
 }
 
@@ -599,7 +615,9 @@ void elish_sns_tick(void)
         /* Also send a QMI_TEST_PING_REQ (0x0020) to 9:1 (svc=0xf) to verify QMI/QRTR round-trip */
         u8 ping[14] = { 0x00, 0x01, 0x00, 0x20, 0x00, 0x07, 0x00, 0x01, 0x04, 0x00, 'p', 'i', 'n', 'g' };
         BOOLEAN pok = elish_qrtr_send(QRTR_TYPE_DATA, LOCAL_SNS_PORT, g_sns_node, 1u, ping, sizeof(ping));
+#if ELISH_SNS_DEBUG_LOG
         elish_log("sns: QMI_TEST ping -> %u:1 ok=%u\n", g_sns_node, pok);
+#endif
         elish_sleep_ms(30);
         elish_slpi_pump();
         for (u32 i = 0; i < NUM_SNS; i++) {

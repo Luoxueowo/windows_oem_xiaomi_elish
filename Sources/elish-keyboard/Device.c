@@ -27,6 +27,53 @@ Environment:
 #pragma alloc_text (PAGE, ElishKeyboardCreateDevice)
 #endif
 
+static ULONG
+ElishReadPhys32(
+    _In_ ULONGLONG PhysAddr
+    )
+{
+    PHYSICAL_ADDRESS pa;
+    PVOID va;
+    ULONG val = 0xDEADBEEFul;
+    pa.QuadPart = (LONGLONG)(PhysAddr & ~0xFFFull);
+    va = MmMapIoSpaceEx(pa, PAGE_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
+    if (va) {
+        val = READ_REGISTER_ULONG((volatile ULONG *)((PUCHAR)va + (PhysAddr & 0xFFFull)));
+        MmUnmapIoSpace(va, PAGE_SIZE);
+    }
+    return val;
+}
+
+static VOID
+ElishWritePhys32(
+    _In_ ULONGLONG PhysAddr,
+    _In_ ULONG Val
+    )
+{
+    PHYSICAL_ADDRESS pa;
+    PVOID va;
+    pa.QuadPart = (LONGLONG)(PhysAddr & ~0xFFFull);
+    va = MmMapIoSpaceEx(pa, PAGE_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
+    if (va) {
+        WRITE_REGISTER_ULONG((volatile ULONG *)((PUCHAR)va + (PhysAddr & 0xFFFull)), Val);
+        MmUnmapIoSpace(va, PAGE_SIZE);
+    }
+}
+
+static VOID
+ElishConfigureKeyboardGpio(
+    VOID
+    )
+{
+    ULONG lpi9_pre = ElishReadPhys32(0x033C9000ull);
+    if (lpi9_pre != 0xFFFFFFFFul && (lpi9_pre & 3ul) != 3ul) {
+        ElishWritePhys32(0x033C9000ull, (lpi9_pre & ~3ul) | 3ul);
+    }
+    DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL,
+               "elish-keyboard: ready lpi9=%08lX->%08lX\n",
+               lpi9_pre, ElishReadPhys32(0x033C9000ull));
+}
+
 static VOID
 ElishDetectInterfaceRole(
     _In_ PWDFDEVICE_INIT DeviceInit,
@@ -100,6 +147,7 @@ ElishSubmitInRead(
     WDF_REQUEST_REUSE_PARAMS_INIT(&reuseParams, WDF_REQUEST_REUSE_NO_FLAGS, STATUS_SUCCESS);
     status = WdfRequestReuse(pDevice->InReadRequest, &reuseParams);
     if (!NT_SUCCESS(status)) {
+        DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "elish-keyboard: WdfRequestReuse failed 0x%08lX\n", status);
         InterlockedExchange(&pDevice->InReadPending, 0);
         return;
     }
@@ -126,12 +174,14 @@ ElishSubmitInRead(
         NULL,
         NULL);
     if (!NT_SUCCESS(status)) {
+        DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "elish-keyboard: FormatOthers failed 0x%08lX\n", status);
         InterlockedExchange(&pDevice->InReadPending, 0);
         return;
     }
 
     WdfRequestSetCompletionRoutine(pDevice->InReadRequest, ElishInReadCompletion, Device);
     if (!WdfRequestSend(pDevice->InReadRequest, target, WDF_NO_SEND_OPTIONS)) {
+        DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "elish-keyboard: InRead Send failed 0x%08lX\n", WdfRequestGetStatus(pDevice->InReadRequest));
         InterlockedExchange(&pDevice->InReadPending, 0);
     }
 }
@@ -154,11 +204,6 @@ ElishInReadCompletion(
     InterlockedExchange(&pDevice->InReadPending, 0);
 
     if (NT_SUCCESS(status)) {
-        ULONG rxLen = pDevice->InReadUrb.UrbBulkOrInterruptTransfer.TransferBufferLength;
-        DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL,
-                   "elish-keyboard: IN read ok isCmd=%d len=%lu b0=%02X b4=%02X b9=%02X\n",
-                   pDevice->IsCommandInterface, rxLen,
-                   pDevice->InReadBuffer[0], pDevice->InReadBuffer[4], pDevice->InReadBuffer[9]);
         if (InterlockedCompareExchange(&pDevice->InD0, 1, 1)) {
             ElishSubmitInRead(device);
         }
@@ -280,14 +325,13 @@ ElishKeyboardEvtDeviceD0Entry(
     InterlockedExchange(&pDevice->InD0, 1);
 
     if (pDevice->IsCommandInterface || pDevice->IsNotifyInterface) {
-        DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL,
-                   "elish-keyboard: D0Entry isCmd=%d isNotify=%d out=%p in=%p\n",
-                   pDevice->IsCommandInterface, pDevice->IsNotifyInterface,
-                   pDevice->OutPipeHandle, pDevice->InPipeHandle);
         ElishSubmitInRead(Device);
     }
-    if (pDevice->IsCommandInterface && pDevice->KeepAliveTimer) {
-        WdfTimerStart(pDevice->KeepAliveTimer, WDF_REL_TIMEOUT_IN_MS(50));
+    if (pDevice->IsCommandInterface) {
+        ElishConfigureKeyboardGpio();
+        if (pDevice->KeepAliveTimer) {
+            WdfTimerStart(pDevice->KeepAliveTimer, WDF_REL_TIMEOUT_IN_MS(50));
+        }
     }
     return STATUS_SUCCESS;
 }
@@ -303,8 +347,10 @@ ElishKeyboardEvtDeviceD0Exit(
 
     InterlockedExchange(&pDevice->InD0, 0);
 
-    if (pDevice->IsCommandInterface && pDevice->KeepAliveTimer) {
-        WdfTimerStop(pDevice->KeepAliveTimer, TRUE);
+    if (pDevice->IsCommandInterface) {
+        if (pDevice->KeepAliveTimer) {
+            WdfTimerStop(pDevice->KeepAliveTimer, TRUE);
+        }
     }
     if (pDevice->IsCommandInterface && pDevice->KeepAliveWorkItem) {
         WdfWorkItemFlush(pDevice->KeepAliveWorkItem);
@@ -380,7 +426,9 @@ ElishKeyboardKeepAliveWorkItem(
         NULL,
         &opts,
         NULL);
-    DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "elish-keyboard: KeepAlive OUT status=0x%08lX\n", status);
+    if (!NT_SUCCESS(status)) {
+        DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "elish-keyboard: KeepAlive OUT err=0x%08lX\n", status);
+    }
 }
 
 VOID

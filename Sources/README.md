@@ -4,7 +4,7 @@
 
 | 目录 | 功能 | 设备管理器显示名称 |
 |---|---|---|
-| `elish-audio/` | 8 扬声器音频 (ADSP + MI2S2 + CS35L41) | `Xiaomi Pad 5 Pro 8-Speaker Audio` |
+| `elish-audio/` | 8 扬声器 + 内置麦克风 (ADSP + CS35L41 + WCD9380) | `Xiaomi Pad 5 Pro 8-Speaker Audio` |
 | `elish-backlight/` | 屏幕背光 (KTZ8866) | `Xiaomi Pad 5 Pro Backlight (KTZ8866)` |
 | `elish-batt/` | 电池电量计 (PM8150B) | `Xiaomi Pad 5 Pro Battery (PM8150B)` |
 | `elish-gps/` | 北斗/GPS 定位 (Airoha AG3335 -> COM) | `Xiaomi Pad 5 Pro Airoha AG3335 GNSS (COM)` |

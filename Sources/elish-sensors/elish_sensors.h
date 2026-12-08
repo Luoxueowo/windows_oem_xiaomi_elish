@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 #pragma once
+
+#define ELISH_SNS_DEBUG_LOG 0
 #include <ntddk.h>
 #include <stdarg.h>
 
