@@ -9,7 +9,7 @@ Class       = Net
 ClassGUID   = {4d36e972-e325-11ce-bfc1-08002be10318}
 Provider    = %Prov%
 CatalogFile = elishnet.cat
-DriverVer   = 12/09/2026,26.1209.245.23
+DriverVer   = 12/09/2026,26.1209.554.54
 PnpLockdown = 1
 
 [ControlFlags]

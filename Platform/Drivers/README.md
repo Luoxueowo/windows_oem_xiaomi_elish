@@ -49,14 +49,17 @@ cd C:\Users\Administrator\Desktop\windows_oem_xiaomi_elish\Install
    - **建议配置**：关闭系统自动息屏与睡眠超时（`powercfg /change monitor-timeout-ac 0`、`monitor-timeout-dc 0`、`standby-timeout-ac 0`、`standby-timeout-dc 0`），设置-电源和电池-电源按钮控件中全部设置为`不执行任何操作`，日常统一通过**短按物理电源键**触发 `elishbl.sys` 内核态息屏 + `Win+L` 锁屏，再按秒亮解锁。
 2. **音频与内置麦克风（`08_elish-audio`）**
    - 依赖 `C:\Windows\System32\drivers\` 下完整的 `adsp.*` 固件（`adsp.mdt` / `adsp.b00..bXX`）。
-   - 开机阶段 ADSP 与 `qcpep`/`qcsmmu` 初始化存在时序依赖，驱动已内置最多 4 轮完整冷启动自动重试；若个别开机仍遇 `Code 10` 无声，可在设备管理器禁用再启用一次声卡恢复。
+   - 开机阶段 ADSP 与 `qcpep`/`qcsmmu` 初始化存在时序依赖，驱动已改为后台异步初始化（不阻塞开机/设备管理器转圈）并内置最多 4 轮完整冷启动重试，且每次播放/录音前自动复检 SMMU Bypass；若个别开机仍遇 `Code 10` 无声，可在设备管理器禁用再启用一次声卡恢复。
 3. **传感器（`09_elish-sensors`）**
    - 依赖 `slpi.*` 固件；已移除本机不存在的气压传感器，仅提供加速度计、陀螺仪、磁力计与环境光传感器（自动旋转与自动亮度）。
 4. **蓝牙与 Wi-Fi（`02_elish-pwr` + `03_WLAN_QCA6390`）**
-   - 需确保 `C:\Windows\System32\drivers\` 下存在 `htbtfw20.tlv`、`htnv20.bin` 与 `bdwlan.elf`；若遇 Wi-Fi 随机 MAC 异常，可通过 `Set-NetAdapterAdvancedProperty -Name "WLAN" -RegistryKeyword "NetworkAddress" -RegistryValue "021122334455"` 固定 MAC。
+   - 需确保 `C:\Windows\System32\drivers\` 下存在 `htbtfw20.tlv`、`htnv20.bin` 与 `bdwlan.elf`。
+   - **固定 Wi-Fi MAC**：因本机无 Qualcomm DPP `WLAN.PROVISION` 分区，原厂 `qcwlan6800sc81.sys` 在回退分支会硬编码生成 `02:03:7F:<随机3字节>`。本仓库已将 `qcwlan6800sc81.sys` 中的随机读取指令替换为固定常量（永久固定为 `02-03-7F-01-15-00`），并由 `Installuild-all.ps1` 自动重签 `.sys` 与 `.cat`；同时建议在系统 WLAN 设置中关闭「随机硬件地址」。
 5. **USB-C / OTG 供电（`11_elish-otg` + `13_elish-usb-inbox`）**
    - `elish-otg` 默认关闭 5V OTG 对外供电（带充电器防冲突互锁），需要给外设供电时请使用 `Platform\Extensions\Scripts\elish-otg.ps1` 手动开关。
 6. **北斗 / GPS（`10_elish-gps`）与后置手电筒（`12_elish-torch`）**
    - GPS 默认处于关闭省电状态，需通过 `elish-gps.ps1` 按需开启串口输出；手电筒通过 `elish-torch.ps1` 控制开关与亮度。
 7. **测试签名与无硬件 RTC 时间校验（`ElishTestDriverCert.cer`）**
    - 全部自研驱动使用测试证书签名，需开启 Windows 测试模式（`bcdedit /set testsigning on`）并导入 `ElishTestDriverCert.cer`。平板无硬件 RTC，若重装后系统时间早于证书生效日期，请先联网同步时间或手动校准系统时间。
+8. **Android A/B 槽位重启回退（`boot_a` / `fastboot`）**
+   - 高通 ABL 会在每次引导 `successful_boot = 0` 的槽位时扣减 `tries_remaining`（约 7 次后回退到另一槽位或进入 `fastboot`）。在 Windows 成功进入桌面后，以管理员身份运行 `Platform\Extensions\Scripts\elish-ab-slot.ps1 -MarkSuccessful` 即可将当前活动槽位永久标记为 `successful_boot = 1`（重新刷写 `boot` 镜像后需再执行一次）。

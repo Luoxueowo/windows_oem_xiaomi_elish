@@ -709,8 +709,8 @@ static NTSTATUS StartDevice(_In_ PDEVICE_OBJECT DeviceObject, _In_ PIRP Irp, _In
 {
     UNREFERENCED_PARAMETER(Irp);
     elish_log("=== Xiaomi Pad 5 Pro Audio WaveRT StartDevice ===\n");
-    if (!elish_sound_open()) {
-        elish_log("wavert: elish_sound_open FAILED\n");
+    if (!elish_sound_open_async()) {
+        elish_log("wavert: elish_sound_open_async FAILED\n");
         return STATUS_DEVICE_HARDWARE_ERROR;
     }
 

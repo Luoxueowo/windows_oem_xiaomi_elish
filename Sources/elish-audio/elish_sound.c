@@ -101,6 +101,12 @@ static KMUTEX g_cap_lock;
 static BOOLEAN g_cap_lock_init;
 static PETHREAD g_cap_thread;
 static volatile LONG g_cap_stop;
+static PETHREAD g_init_thread;
+static KEVENT   g_init_done_event;
+static BOOLEAN  g_init_event_init;
+static volatile LONG g_init_stop;
+
+static void elish_sound_close_hw(void);
 static u8 *g_cap_cyclic_buf;
 static u32 g_cap_cyclic_size;
 static volatile LONG64 g_cap_pos;
@@ -913,18 +919,20 @@ BOOLEAN elish_sound_open(void)
     if (g_hw_open) return TRUE;
     elish_log("sound: opening ADSP + MI2S2 + CS35L41\n");
     BOOLEAN stream_ready = FALSE;
-    static const u32 retry_wait_ms[4] = { 0u, 2500u, 4000u, 6000u };
+    static const u32 retry_wait_ms[4] = { 0u, 3000u, 5000u, 8000u };
     for (u32 attempt = 0; attempt < 4; attempt++) {
+        if (InterlockedCompareExchange(&g_init_stop, 0, 0)) return FALSE;
         if (attempt > 0) {
             elish_log("sound: full ADSP cold-start retry %u/3 (wait %ums)...\n", attempt, retry_wait_ms[attempt]);
-            elish_sound_close();
+            elish_sound_close_hw();
             elish_sleep_ms(retry_wait_ms[attempt]);
+            if (InterlockedCompareExchange(&g_init_stop, 0, 0)) return FALSE;
         }
         if (!elish_adsp_start()) continue;
         elish_sleep_ms(350);
         elish_adsp_set_events(asm_events);
         if (!smmu_setup_audio_bypass() || !pins_enable()) {
-            elish_sound_close();
+            elish_sound_close_hw();
             return FALSE;
         }
         if (!afe_start()) continue;
@@ -934,11 +942,11 @@ BOOLEAN elish_sound_open(void)
         }
     }
     if (!stream_ready) {
-        elish_sound_close();
+        elish_sound_close_hw();
         return FALSE;
     }
     if (!elish_speaker_prepare()) {
-        elish_sound_close();
+        elish_sound_close_hw();
         return FALSE;
     }
 #if ELISH_MIC_BRINGUP
@@ -947,6 +955,68 @@ BOOLEAN elish_sound_open(void)
     g_hw_open = TRUE;
     elish_log("sound: hardware ready for WaveRT playback + capture\n");
     return TRUE;
+}
+
+static VOID sound_init_thread_fn(PVOID ctx)
+{
+    UNREFERENCED_PARAMETER(ctx);
+    /* Let SLPI / qcpep / qcsmmu finish early-boot init before first ADSP load */
+    for (u32 i = 0; i < 30; i++) {
+        if (InterlockedCompareExchange(&g_init_stop, 0, 0)) {
+            if (g_init_event_init) KeSetEvent(&g_init_done_event, 0, FALSE);
+            PsTerminateSystemThread(STATUS_SUCCESS);
+            return;
+        }
+        elish_sleep_ms(200);
+    }
+    BOOLEAN ok = elish_sound_open();
+    if (!ok) elish_log("sound: async background init failed\n");
+    if (g_init_event_init) KeSetEvent(&g_init_done_event, 0, FALSE);
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+BOOLEAN elish_sound_open_async(void)
+{
+    if (!g_play_lock_init) {
+        KeInitializeMutex(&g_play_lock, 0);
+        g_play_lock_init = TRUE;
+    }
+    if (!g_cap_lock_init) {
+        KeInitializeMutex(&g_cap_lock, 0);
+        g_cap_lock_init = TRUE;
+    }
+    if (!g_init_event_init) {
+        KeInitializeEvent(&g_init_done_event, NotificationEvent, FALSE);
+        g_init_event_init = TRUE;
+    }
+    if (g_hw_open) {
+        KeSetEvent(&g_init_done_event, 0, FALSE);
+        return TRUE;
+    }
+    if (g_init_thread) return TRUE;
+    InterlockedExchange(&g_init_stop, 0);
+    KeClearEvent(&g_init_done_event);
+    HANDLE th = NULL;
+    NTSTATUS st = PsCreateSystemThread(&th, THREAD_ALL_ACCESS, NULL, NULL, NULL, sound_init_thread_fn, NULL);
+    if (!NT_SUCCESS(st)) {
+        elish_log("sound: async thread create failed st=0x%x, fallback sync\n", (u32)st);
+        return elish_sound_open();
+    }
+    ObReferenceObjectByHandle(th, THREAD_ALL_ACCESS, *PsThreadType, KernelMode, (PVOID *)&g_init_thread, NULL);
+    ZwClose(th);
+    elish_log("sound: background async init started\n");
+    return TRUE;
+}
+
+static BOOLEAN elish_sound_wait_ready(void)
+{
+    if (g_hw_open) return TRUE;
+    if (g_init_event_init && g_init_thread) {
+        LARGE_INTEGER to;
+        to.QuadPart = -250000000LL; /* 25s max */
+        KeWaitForSingleObject(&g_init_done_event, Executive, KernelMode, FALSE, &to);
+    }
+    return g_hw_open;
 }
 
 static void fill_period_from_cyclic(u32 p, u32 *read_off)
@@ -1039,7 +1109,8 @@ static void PlaybackThread(PVOID ctx)
 
 BOOLEAN elish_sound_start_playback(u8 *cyclic_buf, u32 cyclic_size)
 {
-    if (!g_hw_open) return FALSE;
+    if (!elish_sound_wait_ready()) return FALSE;
+    smmu_setup_audio_bypass();
     KeWaitForSingleObject(&g_play_lock, Executive, KernelMode, FALSE, NULL);
     if (g_play_thread) {
         KeReleaseMutex(&g_play_lock, FALSE);
@@ -1186,7 +1257,8 @@ static void CaptureThread(PVOID ctx)
 
 BOOLEAN elish_sound_start_capture(u8 *cyclic_buf, u32 cyclic_size)
 {
-    if (!g_hw_open || !g_mic_ready) return FALSE;
+    if (!elish_sound_wait_ready() || !g_mic_ready) return FALSE;
+    smmu_setup_audio_bypass();
     KeWaitForSingleObject(&g_cap_lock, Executive, KernelMode, FALSE, NULL);
     if (g_cap_thread) {
         KeReleaseMutex(&g_cap_lock, FALSE);
@@ -1246,6 +1318,17 @@ void elish_sound_set_volume(s32 db_16_16, BOOLEAN muted)
 }
 
 void elish_sound_close(void)
+{
+    InterlockedExchange(&g_init_stop, 1);
+    if (g_init_thread && PsGetCurrentThread() != (PVOID)g_init_thread) {
+        KeWaitForSingleObject(g_init_thread, Executive, KernelMode, FALSE, NULL);
+        ObDereferenceObject(g_init_thread);
+        g_init_thread = NULL;
+    }
+    elish_sound_close_hw();
+}
+
+static void elish_sound_close_hw(void)
 {
     elish_sound_stop_capture();
     elish_sound_stop_playback();

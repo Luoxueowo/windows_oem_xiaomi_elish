@@ -192,6 +192,11 @@ if (Test-Path $pepDir) {
         signtool sign /fd SHA256 /sha1 $SignSha1 $pepSys
         if ($LASTEXITCODE -ne 0) { throw "signtool (.sys) failed for 01_elish-pep" }
     }
+    Get-ChildItem $pepDir -Filter "*.inf" | ForEach-Object {
+        $infText = [System.IO.File]::ReadAllText($_.FullName)
+        $infText = [regex]::Replace($infText, '(?im)^(\s*DriverVer\s*=\s*).*$', "`${1}$BuildDriverVer")
+        [System.IO.File]::WriteAllText($_.FullName, $infText, [System.Text.UTF8Encoding]::new($false))
+    }
     $pepCat = Join-Path $pepDir "qcpep.cat"
     Remove-Item $pepCat -Force -ErrorAction SilentlyContinue
     & $Inf2Cat /os:Server10_arm64 /driver:$pepDir
@@ -204,7 +209,17 @@ if (Test-Path $pepDir) {
 # Re-generate & sign catalog for 03_WLAN_QCA6390 (e.g. after replacing elish bdwlan.* BDF files)
 $wlanDir = Join-Path $OutBase "03_WLAN_QCA6390"
 if (Test-Path $wlanDir) {
-    Write-Host "`n=== Re-signing 03_WLAN_QCA6390 catalog ===" -ForegroundColor Cyan
+    Write-Host "`n=== Re-signing 03_WLAN_QCA6390 ===" -ForegroundColor Cyan
+    $wlanSys = Join-Path $wlanDir "qcwlan6800sc81.sys"
+    if (Test-Path $wlanSys) {
+        signtool sign /fd SHA256 /sha1 $SignSha1 $wlanSys
+        if ($LASTEXITCODE -ne 0) { throw "signtool (.sys) failed for 03_WLAN_QCA6390" }
+    }
+    Get-ChildItem $wlanDir -Filter "*.inf" | ForEach-Object {
+        $infText = [System.IO.File]::ReadAllText($_.FullName)
+        $infText = [regex]::Replace($infText, '(?im)^(\s*DriverVer\s*=\s*).*$', "`${1}$BuildDriverVer")
+        [System.IO.File]::WriteAllText($_.FullName, $infText, [System.Text.Encoding]::Unicode)
+    }
     $wlanCat = Join-Path $wlanDir "qcwlan6800sc81.cat"
     Remove-Item $wlanCat -Force -ErrorAction SilentlyContinue
     & $Inf2Cat /os:Server10_arm64 /driver:$wlanDir
@@ -269,7 +284,7 @@ if (Test-Path $cerOutPath) {
         if ($i -lt $hexList.Count - 1) {
             [void]$sb.Append(",")
             if ((($i + 1) % 25) -eq 0) {
-                [void]$sb.Append("\`r`n  ")
+                [void]$sb.Append("`r`n  ")
             }
         }
     }

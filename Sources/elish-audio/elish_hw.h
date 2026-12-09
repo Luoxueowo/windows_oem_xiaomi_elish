@@ -106,6 +106,7 @@ void    elish_speaker_quiesce(void);
 
 /* Sound (SMMU 0x1801 + MI2S2 + AFE 0x1004 + ADM + ASM + WaveRT streaming) */
 BOOLEAN elish_sound_open(void);
+BOOLEAN elish_sound_open_async(void);
 void    elish_sound_close(void);
 BOOLEAN elish_sound_start_playback(u8 *cyclic_buf, u32 cyclic_size);
 void    elish_sound_stop_playback(void);
