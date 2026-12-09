@@ -29,7 +29,7 @@ cd C:\Users\Administrator\Desktop\windows_oem_xiaomi_elish\Install
 2. `02_elish-pwr\` — QCA6390 电源/蓝牙 HCI + PCIe0 SMMU + 电池子设备总线
 3. `03_WLAN_QCA6390\` — QCA6390 PCIe Wi-Fi 驱动（**已内置小米平板 5 Pro 专属调频固件 `bdwlan.elf` 等**，依赖 `01_elish-pep` 与 `02_elish-pwr`）
 4. `04_elish-batt\` — PM8150B 电池电量计 + 15W + 18W快充支持
-5. `05_elish-backlight\` — KTZ8866 屏幕背光（支持 `\\.\ElishBacklight` 动态调光）
+5. `05_elish-backlight\` — KTZ8866 屏幕背光与电源键短按息屏/亮屏/`Win+L` 锁屏联动（支持 `\\.\ElishBacklight` 动态调光）
 6. `06_elish-touch\` — NT36523 250Hz 触控屏
 7. `07_elish-keyboard\` — 官方磁吸键盘下层过滤驱动
 8. `08_elish-audio\` — ADSP + 8× CS35L41 + WCD9380 扬声器与麦克风音频驱动
@@ -39,3 +39,24 @@ cd C:\Users\Administrator\Desktop\windows_oem_xiaomi_elish\Install
 12. `12_elish-torch\` — 后置闪光灯/手电筒驱动 (`ROOT\ELISH_TORCH`，PM8150L SPMI)
 13. `13_elish-usb-inbox\` — USB Hub/存储/HID/RNDIS/NCM 收件箱驱动绑定（含 `elishusb\`、`elishhid\`、`elishnet\` 三个独立 `.inf`/`.cat` 子目录）
 14. `14_elish-null\` — 占位空驱动（消除设备管理器未用节点感叹号）
+
+---
+
+## 已知问题与使用注意事项
+
+1. **显示与息屏 / 锁屏（`05_elish-backlight` / UEFI `SimpleFB`）**
+   - 当前显示管线使用 UEFI `SimpleFB`（`Microsoft Basic Display Driver`），缺少完整 MIPI DSI 唤醒重初始化能力。一旦系统自动进入息屏/现代待机（`GUID_CONSOLE_DISPLAY_STATE = 0`）或工作 PC 远程桌面（RDP）接管并断开，屏幕会无法唤醒（只能重启恢复）。
+   - **建议配置**：关闭系统自动息屏与睡眠超时（`powercfg /change monitor-timeout-ac 0`、`monitor-timeout-dc 0`、`standby-timeout-ac 0`、`standby-timeout-dc 0`），设置-电源和电池-电源按钮控件中全部设置为`不执行任何操作`，日常统一通过**短按物理电源键**触发 `elishbl.sys` 内核态息屏 + `Win+L` 锁屏，再按秒亮解锁。
+2. **音频与内置麦克风（`08_elish-audio`）**
+   - 依赖 `C:\Windows\System32\drivers\` 下完整的 `adsp.*` 固件（`adsp.mdt` / `adsp.b00..bXX`）。
+   - 开机阶段 ADSP 与 `qcpep`/`qcsmmu` 初始化存在时序依赖，驱动已内置最多 4 轮完整冷启动自动重试；若个别开机仍遇 `Code 10` 无声，可在设备管理器禁用再启用一次声卡恢复。
+3. **传感器（`09_elish-sensors`）**
+   - 依赖 `slpi.*` 固件；已移除本机不存在的气压传感器，仅提供加速度计、陀螺仪、磁力计与环境光传感器（自动旋转与自动亮度）。
+4. **蓝牙与 Wi-Fi（`02_elish-pwr` + `03_WLAN_QCA6390`）**
+   - 需确保 `C:\Windows\System32\drivers\` 下存在 `htbtfw20.tlv`、`htnv20.bin` 与 `bdwlan.elf`；若遇 Wi-Fi 随机 MAC 异常，可通过 `Set-NetAdapterAdvancedProperty -Name "WLAN" -RegistryKeyword "NetworkAddress" -RegistryValue "021122334455"` 固定 MAC。
+5. **USB-C / OTG 供电（`11_elish-otg` + `13_elish-usb-inbox`）**
+   - `elish-otg` 默认关闭 5V OTG 对外供电（带充电器防冲突互锁），需要给外设供电时请使用 `Platform\Extensions\Scripts\elish-otg.ps1` 手动开关。
+6. **北斗 / GPS（`10_elish-gps`）与后置手电筒（`12_elish-torch`）**
+   - GPS 默认处于关闭省电状态，需通过 `elish-gps.ps1` 按需开启串口输出；手电筒通过 `elish-torch.ps1` 控制开关与亮度。
+7. **测试签名与无硬件 RTC 时间校验（`ElishTestDriverCert.cer`）**
+   - 全部自研驱动使用测试证书签名，需开启 Windows 测试模式（`bcdedit /set testsigning on`）并导入 `ElishTestDriverCert.cer`。平板无硬件 RTC，若重装后系统时间早于证书生效日期，请先联网同步时间或手动校准系统时间。

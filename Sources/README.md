@@ -5,7 +5,7 @@
 | 目录 | 功能 | 设备管理器显示名称 |
 |---|---|---|
 | `elish-audio/` | 8 扬声器 + 内置麦克风 (ADSP + CS35L41 + WCD9380) | `Xiaomi Pad 5 Pro 8-Speaker Audio` |
-| `elish-backlight/` | 屏幕背光 (KTZ8866) | `Xiaomi Pad 5 Pro Backlight (KTZ8866)` |
+| `elish-backlight/` | 屏幕背光与电源键锁屏 (KTZ8866 + VHF) | `Xiaomi Pad 5 Pro Backlight (KTZ8866)` |
 | `elish-batt/` | 电池电量计 (PM8150B) | `Xiaomi Pad 5 Pro Battery (PM8150B)` |
 | `elish-gps/` | 北斗/GPS 定位 (Airoha AG3335 -> COM) | `Xiaomi Pad 5 Pro Airoha AG3335 GNSS (COM)` |
 | `elish-keyboard/` | 小米官方磁吸键盘 | `Xiaomi Pad 5 Pro Magnetic Keyboard Filter` |
@@ -13,7 +13,7 @@
 | `elish-otg/` | Type-C 5V OTG 供电控制 (WDM) | 系统服务 `elish-otg` |
 | `elish-pep/` | 电源管理 | `Qualcomm Power Engine Plug-in Device (SM8250)` |
 | `elish-pwr/` | QCA6390 无线射频电源 + 蓝牙 HCI + SMMU | `Xiaomi Pad 5 Pro Wireless & Bluetooth (QCA6390)` |
-| `elish-sensors/` | 4 轴传感器 (SLPI + SSC HID) | `Xiaomi Pad 5 Pro SLPI Sensor Hub` |
+| `elish-sensors/` | 传感器中枢 (SLPI + SSC HID，加速度/陀螺仪/磁力计/光感) | `Xiaomi Pad 5 Pro SLPI Sensor Hub` |
 | `elish-touch/` | 触控屏 (NT36523) | `Xiaomi Pad 5 Pro Touchscreen (NT36523)` |
 | `elish-usb-inbox/` | `USB\*` 通用类 ID 的 DriverDatabase 索引 | 根据实际接入设备展示 |
 | `elish-torch/` | 后置闪光灯/手电筒 (PM8150L SPMI) | `Xiaomi Pad 5 Pro PM8150L Torch LED` |

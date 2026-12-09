@@ -1,5 +1,5 @@
 ;
-; elishbl.inf - KTZ8866 backlight (Xiaomi Pad 5 Pro / elish)
+; elishbl.inf - KTZ8866 backlight & power-button lock (Xiaomi Pad 5 Pro / elish)
 ;
 [Version]
 Signature   = "$WINDOWS NT$"
@@ -7,7 +7,7 @@ Class       = System
 ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
 Provider    = %Mfg%
 CatalogFile = elishbl.cat
-DriverVer = 12/08/2026,26.1208.1620.56
+DriverVer = 12/09/2026,26.1209.245.23
 PnpLockdown = 1
 
 [DestinationDirs]
@@ -35,6 +35,7 @@ elishbl.sys
 AddReg = Ktz_HW
 
 [Ktz_HW]
+HKR,,LowerFilters,0x00010008,"vhf"
 HKR,,Brightness,0x00010003,1009
 HKR,,MinLevel,0x00010003,50
 HKR,,MaxLevel,0x00010003,2047

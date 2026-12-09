@@ -708,7 +708,7 @@ STDMETHODIMP CElishCapTopology::NonDelegatingQueryInterface(REFIID riid, PVOID *
 static NTSTATUS StartDevice(_In_ PDEVICE_OBJECT DeviceObject, _In_ PIRP Irp, _In_ PRESOURCELIST ResourceList)
 {
     UNREFERENCED_PARAMETER(Irp);
-    elish_log("=== Xiaomi Pad 5 Pro Audio WaveRT StartDevice [v2026.12.09-swr23] ===\n");
+    elish_log("=== Xiaomi Pad 5 Pro Audio WaveRT StartDevice ===\n");
     if (!elish_sound_open()) {
         elish_log("wavert: elish_sound_open FAILED\n");
         return STATUS_DEVICE_HARDWARE_ERROR;

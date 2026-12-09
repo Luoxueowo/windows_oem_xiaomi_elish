@@ -1,11 +1,13 @@
-# elish-backlight — Xiaomi Pad 5 Pro Backlight (KTZ8866)
+# elish-backlight — Xiaomi Pad 5 Pro Backlight & Power-Key Lock (KTZ8866)
 
 ## 1. 概述
-本驱动通过 I2C（SPB）控制小米平板 5 Pro (`elish`) 的 **Kinetic KTZ8866** 屏幕背光驱动芯片，支持 Windows 11 系统亮度控制、`\\.\ElishBacklight` 自定义 IOCTL 动态调光（配合 `Platform\Extensions\Scripts\elish-brightness.ps1`）、开机默认亮度持久化（`BootLevel`），并通过注册 `GUID_CONSOLE_DISPLAY_STATE` 回调实现系统息屏/亮屏时自动开关背光。
+本驱动通过 I2C（SPB）控制小米平板 5 Pro (`elish`) 的 **Kinetic KTZ8866** 屏幕背光驱动芯片，支持动态调光（`\\.\ElishBacklight`）、开机默认亮度持久化（`BootLevel`）、`GUID_CONSOLE_DISPLAY_STATE` 回调，以及**内核级电源键短按息屏/亮屏与自动锁屏联动**（无需任何用户态常驻脚本）。
 
 ## 2. 硬件拓扑
 - **ACPI 节点**：`ACPI\ELIS8866`（由 `Mu-Silicium\Silicium-ACPI\Platforms\Xiaomi\elish\DSDT.aml` 提供）
 - **I2C 总线**：`elish` `i2c11`（`\_SB.IC10`，QUP1 SE3 `@0xA8C000`），7 位从机地址 `0x11`
+- **电源键监控**：SPMI PMIC Arbiter v5 EE0 只读通道（Core `0x0C440000` / Observer `0x0E600000`），读取 PM8150 `PON`（`PPID 0x008`）`PON_RT_STS (0x10)` bit 0（`KPDPWR_N_SET`）
+- **虚拟键盘锁屏**：通过 `VHF`（`LowerFilters = "vhf"`）注册标准 8 字节 HID 引导键盘，内核态直接注入 `Win + L`
 - **设备对象**：`\DosDevices\ElishBacklight`（用户态通过 `\\.\ElishBacklight` 访问）
 - **核心寄存器**：
   - `KTZ_DEVICE_ID (0x01)`：芯片 ID 校验（bits `[5:3] == 4`）
@@ -14,11 +16,15 @@
 
 ## 3. 实现原理
 1. **SPB 初始化与持久化亮度**：驱动启动后打开 `I2C` SPB 目标并校验 `KTZ_DEVICE_ID`，读取设备参数中的 `BootLevel` / `Brightness` 恢复默认亮度。
-2. **IOCTL 与脚本控制**：暴露 `IOCTL_ELISHBL_GET_INFO` (`0x8A112400`)、`IOCTL_ELISHBL_SET_LEVEL` (`0x8A112404`)、`IOCTL_ELISHBL_READ_REG` (`0x8A112408`) 与 `IOCTL_ELISHBL_SET_POWER` (`0x8A11240C`)，供 `elish-brightness.ps1` 查询状态（`state` 位掩码：`0x01=SPB_OK`、`0x10=DISPCTL`、`0x80=BLANKED`、`0x100=BL_EN`、`0x08=CHIP_OK`）及实时调节亮度/开关背光。
-3. **显示状态联动**：通过 `PoRegisterPowerSettingCallback` 监听 `GUID_CONSOLE_DISPLAY_STATE`；当系统通知显示器关闭（`on == 0`）时保存当前 `BL_EN` 与亮度寄存器并将输出清零（置位 `blanked = TRUE`）；当系统通知显示器开启（`on != 0`）时恢复此前保存的背光配置。
+2. **电源键短按息屏/亮屏 + 内核态 `Win + L` 锁屏**：
+   - `KtzPwrTimer`（40 ms 周期）以 1 次只读 MMIO 读取 `PON_RT_STS`，识别 **40 ms–1200 ms 短按释放**（忽略 >1.2 s 长按强关机，280 ms 防抖）。
+   - 当前亮屏时短按：驱动在内核态直接关闭 KTZ8866 `BL_EN`（不触发会导致 `SimpleFB` 死锁的 `Display Off`），并立即通过 `VhfReadReportSubmit` 注入 `Win + L` 触发系统锁屏。
+   - 当前息屏时短按：驱动直接恢复 KTZ8866 `BL_EN` 与亮度寄存器，秒亮显示锁屏界面。
+3. **IOCTL 与脚本控制**：暴露 `IOCTL_ELISHBL_GET_INFO` (`0x8A112400`)、`IOCTL_ELISHBL_SET_LEVEL` (`0x8A112404`)、`IOCTL_ELISHBL_READ_REG` (`0x8A112408`)、`IOCTL_ELISHBL_SET_POWER` (`0x8A11240C`) 与 `IOCTL_ELISHBL_WAIT_PWRKEY` (`0x8A112410`)。
+4. **显示状态联动**：通过 `PoRegisterPowerSettingCallback` 监听 `GUID_CONSOLE_DISPLAY_STATE`；当系统通知显示器关闭（`on == 0`）时保存并关闭背光，开启时恢复。
 
 ## 4. 日志路径与调试方法
-- **内核日志**：通过 `DebugView`（开启 *Capture Kernel*）查看 `elishbl:` 前缀日志（如 `display off -> backlight off`、`display on -> backlight restored`）。
+- **内核日志**：通过 `DebugView`（开启 *Capture Kernel*）查看 `elishbl:` 前缀日志（包含 `spmi ponApid=...`、`vhf keyboard init st=0x...` 与每次短按的 `pwrkey #N -> backlight off ... lock(Win+L)=0x...` / `backlight on`）。
 - **状态查询与调光命令**（平板端管理员 PowerShell）：
   ```powershell
   # 查看当前亮度、寄存器状态与 state 标志位
@@ -35,8 +41,7 @@
 
 ## 5. 已知问题与注意事项（现状、问题与解法）
 - **需配合 `DSDT.aml`**：依赖 `Mu-Silicium/` 中的 `DSDT.aml`（包含 `ACPI\ELIS8866` 节点与 `i2c11` 重映射）。
-- **息屏 / 现代待机 / 远程桌面 (RDP) 断开后无法按电源键唤醒屏幕**：
-  - **现状与问题**：平板当前使用 UEFI `SimpleFB`（`Microsoft Basic Display Driver`），缺少高通原厂 WDDM GPU/MIPI DSI 显示驱动。一旦系统进入息屏/现代待机，或使用工作 PC 远程桌面 (RDP) 接管会话导致本地控制台触发 `GUID_CONSOLE_DISPLAY_STATE = 0`（`elish-brightness.ps1` 会显示 `state=0x91` 或 `0x191`，其中 `0x80` 位 `BLANKED` 置位），即便外接键盘大小写灯仍可切换、或用 `-Percent 60` 重新点亮 `BL_EN (0x100)`，Windows 侧的 `BasicDisplay` 往往也无法重新初始化 MIPI DSI 面板输出，表现为**按电源键/断开 RDP 后本地屏幕仍黑屏**。
+- **建议关闭系统自动息屏/睡眠超时**：在 `BasicDisplay`（UEFI `SimpleFB`）环境下，若让系统自动触发 `GUID_CONSOLE_DISPLAY_STATE = 0`（而非按电源键关背光），`BasicDisplay` 无法重新初始化 MIPI DSI 面板，唤醒会黑屏；建议保持 `powercfg /change monitor-timeout-ac 0` 与 `monitor-timeout-dc 0`，日常统一使用**短按电源键**息屏锁屏与亮屏。
   - **解法与规避**：
     1. **禁用自动息屏与睡眠**（防止无意间触发 `SimpleFB` 息屏黑屏）：
        ```powershell

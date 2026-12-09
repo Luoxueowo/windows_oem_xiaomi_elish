@@ -38,11 +38,11 @@ windows_oem_xiaomi_elish/
 | **蓝牙 (Bluetooth)** | ✅ 已适配 | `02_elish-pwr` + `htbtfw20.tlv` | 驱动接管 QUP0 SE6 GENI UART (`0x00998000`) 并挂载 `BthMini` 总线 |
 | **Wi-Fi (5GHz / 2.4GHz)** | ✅ 已适配 | `02_elish-pwr` + `03_WLAN_QCA6390` | `02_elish-pwr` 配置供电与 PCIe0 SMMU；`03_WLAN_QCA6390` 已内置专属 `bdwlan.elf` |
 | **电池电量计与快充** | ✅ 已适配 | `04_elish-batt` + `elish-batt.ps1` | SPMI 读取 PM8150B 电量/电压/电流，支持 15W–18W SMB5 快充与温控降流 |
-| **屏幕背光** | ✅ 已适配 | `05_elish-backlight` + `elish-brightness.ps1` | QUP I2C 控制 KTZ8866 (`0x11`)，支持 `\\.\ElishBacklight` 动态调光与托盘滑块 |
+| **屏幕背光与电源键锁屏** | ✅ 已适配 | `05_elish-backlight` + `elish-brightness.ps1` | QUP I2C 控制 KTZ8866 (`0x11`)，支持动态调光、SPMI PON 电源键短按息屏/亮屏及 VHF 内核态 `Win+L` 锁屏联动 |
 | **触控屏 (250Hz)** | ✅ 已适配 | `06_elish-touch` | QUP0 SE4 GENI SPI (`0x00990000`) 轮询读取 NT36523 并上报 HID（含看门狗内存固件缓存重刷） |
 | **官方磁吸键盘与触控板** | ✅ 已适配 | `07_elish-keyboard` | 配置 `LPASS LPI GPIO 9` (`0x033C9000`) 上拉 + `MI_02`/`MI_03` 持续 IN 轮询与 3s KeepAlive 握手 |
 | **8 扬声器与内置麦克风** | ✅ 已适配 | `08_elish-audio` + `adsp.*` + `cs35l41*` | ADSP PAS 启动（含预清理与冷启动自动重试）+ MI2S2 + 8× CS35L41 + WCD9380 (`SWR2` + `TXMACRO` + `TX_CODEC_DMA_TX_3`) |
-| **四轴传感器** | ✅ 已适配 | `09_elish-sensors` + `slpi.*` | SLPI PAS 启动 + FastRPC + QMI SSC -> Windows HID Sensor Class |
+| **三轴+光感传感器** | ✅ 已适配 | `09_elish-sensors` + `slpi.*` | SLPI PAS 启动（含重加载前旧状态清理）+ FastRPC + QMI SSC -> Windows HID Sensor Class（加速度/陀螺仪/磁力计/环境光） |
 | **北斗 / GPS 定位** | ✅ 已适配 | `10_elish-gps` + `elish-gps.ps1` | QUP0 SE5 GENI UART @ 921600 -> `COMx`（默认关闭省电，支持脚本热启/热关/调试） |
 | **USB-C 5V OTG 供电** | ✅ 已适配 | `11_elish-otg` + `elish-otg.ps1` | SPMI 控制 PM8150B `CMD_OTG` (`0x1140`)，带充电器防冲突互锁 |
 | **后置闪光灯 / 手电筒** | ✅ 已适配 | `12_elish-torch` + `elish-torch.ps1` | SPMI 控制 PM8150L Flash LED (`0x05D3`)，支持开关/亮度调节 (`ROOT\ELISH_TORCH`) |
@@ -59,6 +59,14 @@ windows_oem_xiaomi_elish/
 | **6A 高功率快充** | ⏸ 暂缓 | PM8150B 默认维持安全的 1.5A 充电；高功率需要额外实现 `SMB5` VBUS 协商与 `bq2597x` 电荷泵温控保护逻辑。 |
 | **侧边指纹 (`Goodix GF3626`)** | ⏸ 暂缓 | 指纹 SPI 位于 TrustZone，依赖 `QSEECom` SMC 调用与闭源 `gfenu` TA，且需实现 Windows Hello (WBDI/WBF) 适配器；错误的 SMC/TLMM 操作会触发系统硬重启。 |
 | **前后摄像头** | ❌ 未适配 | Windows ARM64 缺少 SM8250 CamSS / ISP / 图像传感器内核驱动框架。 |
+
+---
+
+## 已知问题与注意事项
+
+各模块在日常使用中的已知限制、固件依赖与避坑说明（包括 `SimpleFB` 自动息屏黑屏规避、电源键锁屏用法、音频/传感器初始化时序、Wi-Fi MAC 固定、OTG/GPS 开关及测试签名时间校验等），请统一查阅：
+
+- [驱动已知问题与使用注意事项](Platform/Drivers/README.md#已知问题与使用注意事项)
 
 ---
 

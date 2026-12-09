@@ -929,6 +929,18 @@ BOOLEAN elish_slpi_start(void)
         return FALSE;
     }
 
+    /* 1b. If SLPI was already left READY/HANDOVER from a prior load (e.g. live driver update), shut it down cleanly first */
+    {
+        struct smp2p tw_pre;
+        if (dsp_words(&tw_pre) && (dsp_state(&tw_pre) & (DSP_READY | DSP_HANDOVER))) {
+            u64 pre_ans = 0;
+            smc_call(SCM_PAS_SHUTDOWN, SCM_ONE_VALUE, PAS_ADSP, 0, 0, &pre_ans);
+            qmp_send("{class: image, res: load_state, name: slpi, val: off}");
+            elish_sleep_ms(80);
+            elish_log("slpi: cleared stale SLPI state (0x%x) before cold-start\n", dsp_state(&tw_pre));
+        }
+    }
+
     /* 2. PAS INIT_IMAGE + MEM_SETUP */
     PHYSICAL_ADDRESS low = { 0 }, high, bound = { 0 };
     high.QuadPart = 0xFFFFFFFFLL;

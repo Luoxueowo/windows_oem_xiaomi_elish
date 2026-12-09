@@ -115,19 +115,33 @@ static BOOLEAN smmu_setup_audio_bypass(void)
     u32 page_sz = (idr1 >> 31) ? 0x10000u : 0x1000u;
     u32 num_pages = 2u << ((idr1 >> 28) & 7u);
     BOOLEAN used_cb[128] = { FALSE };
-    u32 free_idx = 0xFFFFFFFFu;
+    u32 free_idx = 0xFFFFFFFFu, covered_idx = 0xFFFFFFFFu, covered_s2cr = 0;
     BOOLEAN covered = FALSE;
     for (u32 n = 0; n < matches && n < 128u; n++) {
         u32 smr = elish_rd32(smmu, 0x800 + 4 * n), s2cr = elish_rd32(smmu, 0xc00 + 4 * n);
         if (smr & ELISH_BIT(31)) {
             if ((s2cr & 0xffu) < 128u) used_cb[s2cr & 0xffu] = TRUE;
             u32 id = smr & 0x7fffu, mask = (smr >> 16) & 0x7fffu;
-            if (((id ^ AUDIO_STREAM_SID) & ~mask) == 0) covered = TRUE;
+            if (((id ^ AUDIO_STREAM_SID) & ~mask) == 0) {
+                covered = TRUE;
+                covered_idx = n;
+                covered_s2cr = s2cr;
+            }
         } else if (n >= 12u && free_idx == 0xFFFFFFFFu) {
             free_idx = n;
         }
     }
     BOOLEAN ok = covered;
+    if (covered && (covered_s2cr & 0x30000u) == 0u) {
+        u32 cb = covered_s2cr & 0xffu;
+        u32 cb_off = (num_pages + cb) * page_sz;
+        if (cb < num_cb && cb_off + 0x1000u <= SMMU_SIZE && (elish_rd32(smmu, cb_off) & 1u) != 0u) {
+            /* Another SMMU driver enabled translation on this CB; switch our SMR to a fresh bypass CB */
+            covered = FALSE;
+            free_idx = covered_idx;
+            ok = FALSE;
+        }
+    }
     if (!covered && free_idx != 0xFFFFFFFFu) {
         u32 free_cb = 0xFFFFFFFFu;
         for (u32 cb = 12u; cb < num_cb && cb < 128u; cb++) {
@@ -293,7 +307,7 @@ static BOOLEAN stream_open_hw(void)
     ELISH_APR_ANSWER ans;
 
     BOOLEAN map_ok = FALSE;
-    for (u32 r = 0; r < 6; r++) {
+    for (u32 r = 0; r < 8; r++) {
         if (apr_cmd("ASM MAP", APR_SVC_ASM, 0, ASM_CMD_MAP, &map, sizeof(map), ASM_RSP_MAP, &ans)) {
             map_ok = TRUE;
             break;
@@ -898,30 +912,28 @@ BOOLEAN elish_sound_open(void)
     }
     if (g_hw_open) return TRUE;
     elish_log("sound: opening ADSP + MI2S2 + CS35L41\n");
-    BOOLEAN adsp_ready = FALSE;
-    for (u32 attempt = 0; attempt < 3; attempt++) {
+    BOOLEAN stream_ready = FALSE;
+    static const u32 retry_wait_ms[4] = { 0u, 2500u, 4000u, 6000u };
+    for (u32 attempt = 0; attempt < 4; attempt++) {
         if (attempt > 0) {
-            elish_log("sound: ADSP cold-start retry %u/2...\n", attempt);
-            elish_adsp_stop();
-            elish_sleep_ms(200);
+            elish_log("sound: full ADSP cold-start retry %u/3 (wait %ums)...\n", attempt, retry_wait_ms[attempt]);
+            elish_sound_close();
+            elish_sleep_ms(retry_wait_ms[attempt]);
         }
         if (!elish_adsp_start()) continue;
-        elish_sleep_ms(150);
+        elish_sleep_ms(350);
         elish_adsp_set_events(asm_events);
         if (!smmu_setup_audio_bypass() || !pins_enable()) {
             elish_sound_close();
             return FALSE;
         }
-        if (afe_start()) {
-            adsp_ready = TRUE;
+        if (!afe_start()) continue;
+        if (stream_open_hw()) {
+            stream_ready = TRUE;
             break;
         }
     }
-    if (!adsp_ready) {
-        elish_sound_close();
-        return FALSE;
-    }
-    if (!stream_open_hw()) {
+    if (!stream_ready) {
         elish_sound_close();
         return FALSE;
     }

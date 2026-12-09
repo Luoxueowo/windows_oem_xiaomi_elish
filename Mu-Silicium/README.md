@@ -21,7 +21,7 @@
 ## 目录结构
 
 - `Resources/Configs/elish.toml`：`Mu-Silicium` 设备配置。
-- `Resources/DTBs/elish.dtb`：原版 `elish` 设备树二进制文件 (DTB)。
+- `Resources/DTBs/elish.dtb`：原版 `elish` DTB设备树二进制文件 (仅供驱动实现参考)。
 - `Platforms/Xiaomi/elishPkg/elish.dsc`、`elish.fdf`、`DeviceBuild.py`：平台构建定义文件。
 - `Platforms/Xiaomi/elishPkg/Include/`：`APRIORI.inc`、`DXE.inc`、`RAW.inc`（已禁用不兼容的 `PIL*`/`SPSS*`/`LimitsDxe`/`QcomChargerDxeLA`）。
 - `Platforms/Xiaomi/elishPkg/Library/`：`MemoryMapLib`（包含 `GCC`、`PCIE_0_PARF_PHY`、`PCIE_0_AXI`、`QTEE`/`TZApps`/`CPU Vectors`）、`ConfigurationMapLib`、`KeypadDeviceLib`。
