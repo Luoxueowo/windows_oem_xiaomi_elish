@@ -104,3 +104,10 @@
   # Runtime Boot Variable Shim (prevents Windows Setup BCD failure)
   #
   elishPkg/Drivers/BootVarShimDxe/BootVarShimDxe.inf
+
+  #
+  # PM8150B Auto OTG & PM8150 RTC Clock
+  #
+  elishPkg/Drivers/ElishUsbDxe/ElishUsbDxe.inf
+  elishPkg/Drivers/ElishOtgDxe/ElishOtgDxe.inf
+  elishPkg/Drivers/ElishClockDxe/ElishClockDxe.inf

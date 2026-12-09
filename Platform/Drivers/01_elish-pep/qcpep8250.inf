@@ -6,7 +6,7 @@ Signature   = "$WINDOWS NT$"
 Class       = System
 ClassGuid   = {4D36E97D-E325-11CE-BFC1-08002BE10318}
 Provider    = %QC%
-DriverVer = 12/09/2026,26.1209.554.54
+DriverVer = 12/09/2026,26.1209.723.8
 CatalogFile.ntarm64 = qcpep.cat
 PnpLockDown = 1
 

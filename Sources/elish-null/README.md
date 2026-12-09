@@ -53,3 +53,5 @@ pnputil /add-driver "\\tsclient\C\Users\Administrator\Desktop\windows_oem_xiaomi
    在设备管理器右键对应设备 →「卸载设备」（或运行 `pnputil /remove-device <InstanceId>`），然后安装新驱动。
 3. **从 `elish-null.inf` 中移除该硬件 ID**：
    用记事本打开 `elish-null.inf`，删掉对应的 `ACPI\QCOMxxxx` 行，重新生成 `.cat` 并签名，再卸载旧的 `oem*.inf`（`pnputil /delete-driver oemXX.inf /uninstall /force`）后重装即可。
+
+- 已补充屏蔽 `ACPI\QCOM2582`（`Qualcomm(R) USB Type-C Device`），隐藏设备管理器黄色感叹号并防止失效的 `qcpmictcc8250` 干扰 `PM8150B` Type-C DRP 检测。

@@ -93,6 +93,11 @@ READ_LOCK_STATUS   = TRUE
   # Runtime Boot Variable Shim
   INF elishPkg/Drivers/BootVarShimDxe/BootVarShimDxe.inf
 
+  # PM8150B Auto OTG & PM8150 RTC Clock
+  INF elishPkg/Drivers/ElishUsbDxe/ElishUsbDxe.inf
+  INF elishPkg/Drivers/ElishOtgDxe/ElishOtgDxe.inf
+  INF elishPkg/Drivers/ElishClockDxe/ElishClockDxe.inf
+
   # PCIe0 (QCA6390 Wi-Fi)
   INF elishPkg/Drivers/PcieInitDxe/PcieInitDxe.inf
 

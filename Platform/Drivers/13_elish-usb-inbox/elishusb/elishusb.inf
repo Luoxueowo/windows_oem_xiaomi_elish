@@ -9,7 +9,7 @@ Class       = USB
 ClassGUID   = {36FC9E60-C465-11CF-8056-444553540000}
 Provider    = %Prov%
 CatalogFile = elishusb.cat
-DriverVer   = 12/09/2026,26.1209.554.54
+DriverVer   = 12/09/2026,26.1209.723.8
 PnpLockdown = 1
 
 [ControlFlags]

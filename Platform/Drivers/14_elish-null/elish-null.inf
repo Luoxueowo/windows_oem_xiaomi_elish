@@ -7,7 +7,7 @@ Signature   = "$WINDOWS NT$"
 Class       = System
 ClassGuid   = {4D36E97D-E325-11CE-BFC1-08002BE10318}
 Provider    = %MfgName%
-DriverVer   = 12/09/2026,26.1209.554.54
+DriverVer   = 12/09/2026,26.1209.723.8
 CatalogFile = elish-null.cat
 PnpLockdown = 1
 
@@ -45,6 +45,7 @@ PnpLockdown = 1
 %ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM2577
 %ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM257F
 %ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM2581
+%ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM2582
 %ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM2583
 %ElishNull.DeviceDesc% = ElishNull_Install, ACPI\VEN_QCOM&DEV_258C&SUBSYS_MTP08250&REV_0002
 %ElishNull.DeviceDesc% = ElishNull_Install, ACPI\QCOM259B

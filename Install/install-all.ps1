@@ -132,12 +132,26 @@ if ($gpsInf) {
     Install-InfPackage -InfPath $gpsInf -StageOnlyMode:$StageOnly
 }
 
-Write-Host "=== 5. Registering 11_elish-otg service ===" -ForegroundColor Cyan
+Write-Host "=== 5. Registering 11_elish-otg service (Auto OTG) ===" -ForegroundColor Cyan
 $otgSys = Get-ChildItem $DrvDir -Filter "elish-otg.sys" -Recurse | Select-Object -First 1 -ExpandProperty FullName
 if ($otgSys) {
+    sc.exe stop elish-otg 2>$null | Out-Null
+    Start-Sleep -Milliseconds 500
     Copy-Item $otgSys "C:\Windows\System32\drivers\elish-otg.sys" -Force
-    sc.exe create elish-otg type= kernel start= demand binPath= "\SystemRoot\System32\drivers\elish-otg.sys" 2>$null | Out-Null
+    sc.exe create elish-otg type= kernel start= auto binPath= "\SystemRoot\System32\drivers\elish-otg.sys" 2>$null | Out-Null
+    sc.exe config elish-otg start= auto 2>$null | Out-Null
     sc.exe start elish-otg 2>$null | Out-Null
+}
+
+Write-Host "=== 5a. Registering 15_elish-rtc service (PM8150 Time Sync) ===" -ForegroundColor Cyan
+$rtcSys = Get-ChildItem $DrvDir -Filter "elish-rtc.sys" -Recurse | Select-Object -First 1 -ExpandProperty FullName
+if ($rtcSys) {
+    sc.exe stop elish-rtc 2>$null | Out-Null
+    Start-Sleep -Milliseconds 500
+    Copy-Item $rtcSys "C:\Windows\System32\drivers\elish-rtc.sys" -Force
+    sc.exe create elish-rtc type= kernel start= system binPath= "\SystemRoot\System32\drivers\elish-rtc.sys" 2>$null | Out-Null
+    sc.exe config elish-rtc start= system 2>$null | Out-Null
+    sc.exe start elish-rtc 2>$null | Out-Null
 }
 
 Write-Host "=== 5b. Creating ROOT\ELISH_TORCH node (if missing) & installing 12_elish-torch ===" -ForegroundColor Cyan

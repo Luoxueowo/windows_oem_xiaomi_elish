@@ -44,10 +44,7 @@
 git clone --recursive https://github.com/Project-Silicium/Mu-Silicium.git
 cd Mu-Silicium
 # 将本目录下所有文件解压到 Mu-Silicium 根目录
-# Ubuntu 24.04 的工具链与 Python 依赖
-sudo apt-get update
-sudo apt-get install -y build-essential clang curl gcc-aarch64-linux-gnu gettext git gnupg lld llvm locales mono-devel nasm python3 python3-git python3-pip python3-venv uuid-dev
-python3 -m pip install --break-system-packages -r pip-requirements.txt
+./setup_env.sh -d elish
 python3 build_uefi.py -d elish -r RELEASE
 ```
 
