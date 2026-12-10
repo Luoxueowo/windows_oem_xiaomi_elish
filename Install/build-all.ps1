@@ -1,5 +1,6 @@
 ﻿param(
-    [string]$CertName = "WDKTestCert Administrator"
+    [string]$CertName = "WDKTestCert Administrator",
+    [string[]]$Only = @()
 )
 
 $ErrorActionPreference = "Stop"
@@ -64,7 +65,9 @@ $Drivers = @(
     @{ OutName = "12_elish-torch";     Name = "elish-torch";     Proj = "elish-torch.vcxproj";    Sys = "elish-torch.sys";    Infs = @("elish-torch.inf"); UseMakeCat = $false },
     @{ OutName = "13_elish-usb-inbox"; Name = "elish-usb-inbox"; Proj = $null;                    Sys = $null;                Infs = @("elishusb.inf", "elishhid.inf", "elishnet.inf"); UseMakeCat = $true },
     @{ OutName = "14_elish-null";      Name = "elish-null";      Proj = $null;                    Sys = $null;                Infs = @("elish-null.inf"); UseMakeCat = $false },
-    @{ OutName = "15_elish-rtc";       Name = "elish-rtc";       Proj = "elish-rtc.vcxproj";      Sys = "elish-rtc.sys";      Infs = @(); UseMakeCat = $false }
+    @{ OutName = "15_elish-rtc";       Name = "elish-rtc";       Proj = "elish-rtc.vcxproj";      Sys = "elish-rtc.sys";      Infs = @(); UseMakeCat = $false },
+    @{ OutName = "16_elish-gpu";       Name = "elish-gpu";       Proj = "elish-gpu.vcxproj";      Sys = "elish-gpu.sys";      Infs = @(); UseMakeCat = $false },
+    @{ OutName = "17_elish-rgpu";      Name = "elish-rgpu";      Proj = "elish-rgpu.vcxproj";     Sys = "elishrgpu.sys";      Infs = @("elishrgpu.inf"); UseMakeCat = $false; PreserveSubdirs = $true }
 )
 
 # Remove any stale directories from earlier numbering layouts (preserving prebuilt folders)
@@ -75,12 +78,27 @@ Get-ChildItem $OutBase -Directory -ErrorAction SilentlyContinue | Where-Object {
     Remove-Item $_.FullName -Recurse -Force
 }
 
-foreach ($d in $Drivers) {
+$DriversToBuild = $Drivers
+if ($Only -and $Only.Count -gt 0) {
+    $DriversToBuild = @($Drivers | Where-Object {
+        $cand = $_
+        $Only | Where-Object { $cand.OutName -like $_ -or $cand.Name -like $_ }
+    })
+    Write-Host ("Filtering build (-Only): {0}" -f (($DriversToBuild | ForEach-Object { $_.OutName }) -join ", ")) -ForegroundColor Yellow
+}
+
+foreach ($d in $DriversToBuild) {
     $src = Join-Path $SourcesDir $d.Name
     $dst = Join-Path $OutBase $d.OutName
     Write-Host "`n=== Building $($d.OutName) ($($d.Name)) ===" -ForegroundColor Cyan
 
-    if (Test-Path $dst) { Remove-Item $dst -Recurse -Force }
+    if (Test-Path $dst) {
+        if ($d.PreserveSubdirs) {
+            Get-ChildItem $dst -File -ErrorAction SilentlyContinue | Remove-Item -Force
+        } else {
+            Remove-Item $dst -Recurse -Force
+        }
+    }
     New-Item -ItemType Directory -Path $dst -Force | Out-Null
 
     Push-Location $src
@@ -113,7 +131,8 @@ foreach ($d in $Drivers) {
                     $dstInf = Join-Path $subDst $inf
                     Copy-Item (Join-Path $src $inf) $dstInf -Force
                     $infText = [System.IO.File]::ReadAllText($dstInf)
-                    $infText = [regex]::Replace($infText, '(?im)^(\s*DriverVer\s*=\s*).*$', "`${1}$BuildDriverVer")
+                    $infText = $infText.Replace('$ARCH$', 'arm64')
+                        $infText = [regex]::Replace($infText, '(?im)^(\s*DriverVer\s*=\s*).*$', "`${1}$BuildDriverVer")
                     [System.IO.File]::WriteAllText($dstInf, $infText, [System.Text.UTF8Encoding]::new($false))
 
                     $catName = "$base.cat"
@@ -181,12 +200,17 @@ HashAlgorithms=SHA256
         Write-Host "Output -> $dst" -ForegroundColor Green
     } finally {
         Pop-Location
+        # Clean intermediate ARM64 build directories under Sources to keep repo clean
+        Get-ChildItem $src -Directory -Filter "ARM64" -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+            Remove-Item $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 
 # Re-sign 01_elish-pep (prebuilt QualcommPEP SM8250 binary) with local test cert
+$buildPep = (-not $Only -or $Only.Count -eq 0 -or ($Only | Where-Object { "01_elish-pep" -like $_ -or "elish-pep" -like $_ }))
 $pepDir = Join-Path $OutBase "01_elish-pep"
-if (Test-Path $pepDir) {
+if ($buildPep -and (Test-Path $pepDir)) {
     Write-Host "`n=== Re-signing 01_elish-pep ===" -ForegroundColor Cyan
     $pepSys = Join-Path $pepDir "qcpep.sys"
     if (Test-Path $pepSys) {
@@ -208,8 +232,9 @@ if (Test-Path $pepDir) {
 }
 
 # Re-generate & sign catalog for 03_WLAN_QCA6390 (e.g. after replacing elish bdwlan.* BDF files)
+$buildWlan = (-not $Only -or $Only.Count -eq 0 -or ($Only | Where-Object { "03_WLAN_QCA6390" -like $_ -or "*QCA6390*" -like $_ }))
 $wlanDir = Join-Path $OutBase "03_WLAN_QCA6390"
-if (Test-Path $wlanDir) {
+if ($buildWlan -and (Test-Path $wlanDir)) {
     Write-Host "`n=== Re-signing 03_WLAN_QCA6390 ===" -ForegroundColor Cyan
     $wlanSys = Join-Path $wlanDir "qcwlan6800sc81.sys"
     if (Test-Path $wlanSys) {

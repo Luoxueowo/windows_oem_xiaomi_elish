@@ -22,21 +22,25 @@
 #define PM8150B_SID         2u
 #define REG_CMD_OTG         0x1140u
 #define REG_OTG_CFG         0x1153u
-#define REG_TYPEC_STATUS_4  0x130Eu
 #define REG_USBIN_STS       0x1310u
+#define REG_TYPEC_SRC_STS   0x1508u
+#define REG_TYPEC_MISC_STS  0x150Bu
 #define REG_TYPEC_MODE_CFG  0x1544u
 
 #define OTG_EN_BIT          0x01u
 #define OTG_EN_SRC_CFG_BIT  0x02u
-
-#define TYPEC_CC_ATTACHED   0x01u
-#define TYPEC_DEBOUNCE_DONE 0x10u
-#define TYPEC_VBUS_ERROR    0x20u
-#define TYPEC_VBUS_STATUS   0x40u
-#define TYPEC_DFP_MODE      0x80u
-#define TYPEC_DFP_READY     (TYPEC_CC_ATTACHED | TYPEC_DFP_MODE)
-
 #define USBIN_SRC_PRESENT   0x10u
+
+/* PM8150B TYPEC_MISC_STATUS_REG (0x150B) */
+#define TYPEC_CC_ATTACHED       0x01u
+#define TYPEC_DEBOUNCE_DONE     0x08u
+#define TYPEC_VBUS_ERROR_STS    0x10u
+#define TYPEC_VBUS_DETECT       0x20u
+#define TYPEC_SNK_SRC_MODE      0x40u /* 1 = Source (DFP), 0 = Sink (UFP) */
+
+/* PM8150B TYPEC_SRC_STATUS_REG (0x1508) */
+#define SRC_RD_RA_VCONN         0x04u
+#define SRC_RD_OPEN             0x08u
 
 typedef struct _OTG_STATUS_OUT {
     UCHAR cmd_otg;
@@ -48,8 +52,8 @@ typedef struct _OTG_STATUS_OUT {
 typedef struct _OTG_STATUS_EX_OUT {
     UCHAR cmd_otg;
     UCHAR usbin_sts;
-    UCHAR typec_sts4;
-    UCHAR otg_cfg;
+    UCHAR typec_misc;
+    UCHAR typec_src;
     UCHAR apid_ok;
     UCHAR auto_mode;
     UCHAR reserved[2];
@@ -142,15 +146,19 @@ static VOID OtgAutoStep(VOID)
         if (NT_SUCCESS(spmi_read1(PM8150B_SID, REG_TYPEC_MODE_CFG, &mode)) && (mode & 0x07u) != 0) {
             spmi_write1(PM8150B_SID, REG_TYPEC_MODE_CFG, (UCHAR)(mode & ~0x07u));
         }
-        UCHAR typec = 0, usbin = 0, cmd = 0;
-        NTSTATUS s1 = spmi_read1(PM8150B_SID, REG_TYPEC_STATUS_4, &typec);
-        NTSTATUS s2 = spmi_read1(PM8150B_SID, REG_USBIN_STS, &usbin);
-        NTSTATUS s3 = spmi_read1(PM8150B_SID, REG_CMD_OTG, &cmd);
-        if (NT_SUCCESS(s1) && NT_SUCCESS(s2) && NT_SUCCESS(s3)) {
-            BOOLEAN extVbus = ((usbin & USBIN_SRC_PRESENT) != 0) ||
-                              ((typec & (TYPEC_VBUS_STATUS | TYPEC_VBUS_ERROR)) != 0);
-            BOOLEAN dfpReady = ((typec & TYPEC_DFP_READY) == TYPEC_DFP_READY);
+
+        UCHAR misc = 0, src = 0, usbin = 0, cmd = 0;
+        NTSTATUS s1 = spmi_read1(PM8150B_SID, REG_TYPEC_MISC_STS, &misc);
+        NTSTATUS s2 = spmi_read1(PM8150B_SID, REG_TYPEC_SRC_STS, &src);
+        NTSTATUS s3 = spmi_read1(PM8150B_SID, REG_USBIN_STS, &usbin);
+        NTSTATUS s4 = spmi_read1(PM8150B_SID, REG_CMD_OTG, &cmd);
+        if (NT_SUCCESS(s1) && NT_SUCCESS(s2) && NT_SUCCESS(s3) && NT_SUCCESS(s4)) {
             BOOLEAN otgOn = ((cmd & OTG_EN_BIT) != 0);
+            BOOLEAN extVbus = ((usbin & USBIN_SRC_PRESENT) != 0) ||
+                              ((misc & TYPEC_VBUS_ERROR_STS) != 0) ||
+                              (!otgOn && ((misc & TYPEC_VBUS_DETECT) != 0));
+            BOOLEAN dfpReady = ((misc & TYPEC_CC_ATTACHED) != 0) &&
+                               (((misc & TYPEC_SNK_SRC_MODE) != 0) || ((src & (SRC_RD_OPEN | SRC_RD_RA_VCONN)) != 0));
 
             if (extVbus) {
                 if (otgOn) {
@@ -227,19 +235,21 @@ static NTSTATUS OtgDeviceControl(PDEVICE_OBJECT Dev, PIRP Irp)
             RtlZeroMemory(out, sizeof(*out));
             NTSTATUS s1 = spmi_read1(PM8150B_SID, REG_CMD_OTG, &out->cmd_otg);
             NTSTATUS s2 = spmi_read1(PM8150B_SID, REG_USBIN_STS, &out->usbin_sts);
-            NTSTATUS s3 = spmi_read1(PM8150B_SID, REG_TYPEC_STATUS_4, &out->typec_sts4);
-            NTSTATUS s4 = spmi_read1(PM8150B_SID, REG_OTG_CFG, &out->otg_cfg);
+            NTSTATUS s3 = spmi_read1(PM8150B_SID, REG_TYPEC_MISC_STS, &out->typec_misc);
+            NTSTATUS s4 = spmi_read1(PM8150B_SID, REG_TYPEC_SRC_STS, &out->typec_src);
             out->apid_ok = (NT_SUCCESS(s1) && NT_SUCCESS(s2) && NT_SUCCESS(s3) && NT_SUCCESS(s4)) ? 1 : 0;
             out->auto_mode = (UCHAR)(g_autoMode ? 1 : 0);
             st = out->apid_ok ? STATUS_SUCCESS : STATUS_IO_DEVICE_ERROR;
             info = sizeof(*out);
         }
     } else if (code == IOCTL_ELISH_OTG_ON) {
-        UCHAR usbin = 0, typec = 0;
+        UCHAR usbin = 0, misc = 0, cmd = 0;
         st = spmi_read1(PM8150B_SID, REG_USBIN_STS, &usbin);
         if (NT_SUCCESS(st)) {
-            spmi_read1(PM8150B_SID, REG_TYPEC_STATUS_4, &typec);
-            if ((usbin & USBIN_SRC_PRESENT) || (typec & (TYPEC_VBUS_STATUS | TYPEC_VBUS_ERROR))) {
+            spmi_read1(PM8150B_SID, REG_TYPEC_MISC_STS, &misc);
+            spmi_read1(PM8150B_SID, REG_CMD_OTG, &cmd);
+            BOOLEAN otgOn = ((cmd & OTG_EN_BIT) != 0);
+            if ((usbin & USBIN_SRC_PRESENT) || (!otgOn && (misc & TYPEC_VBUS_DETECT))) {
                 st = STATUS_DEVICE_BUSY;
             } else {
                 InterlockedExchange(&g_autoMode, 0);

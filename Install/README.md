@@ -25,7 +25,7 @@ cd C:\Users\Administrator\Desktop\windows_oem_xiaomi_elish\Install
 
 > 若跳过本部分，则默认直接使用仓库中已提供的预编译驱动、测试签名证书与 `Install\tools\elish_ca.reg`。
 
-### 使用 GitHub Actions 发布驱动 ZIP
+### 使用 GitHub Actions 发布驱动 ZIP（当前暂未正式发布打包，请直接下载项目压缩包）
 
 在 **Actions → elish 驱动 · 构建与发布 → Run workflow** 选择要编译的分支。更新日志可留空，多条用 `；` 分隔；标签留空会生成独立的 `elish-drivers-…` 标签，不影响 UEFI 发布。
 

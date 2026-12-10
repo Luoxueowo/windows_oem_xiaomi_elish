@@ -1,6 +1,6 @@
 ﻿# Xiaomi Pad 5 Pro (elish) PM8150B Fast-Charge Mode & Live Battery Telemetry Script
 param(
-    [ValidateSet("status", "off", "15w", "18w")]
+    [ValidateSet("status", "off", "15w", "18w", "curve", "pps")]
     [string]$Mode = "status",
     [switch]$NoRestart
 )
@@ -164,11 +164,18 @@ switch ($Mode) {
         Write-Host "FastCharge set to 2 (18W / 3.5A FCC, 3.0A ICL)." -ForegroundColor Green
         if (-not $NoRestart) { Restart-BattDevice }
     }
+    { $_ -in @("curve", "pps") } {
+        New-Item -Path $regPath -Force | Out-Null
+        Set-ItemProperty -Path $regPath -Name "FastCharge" -Value 3 -Type DWord
+        Write-Host "FastCharge set to 3 (SOC/Thermal Curve + 11V PPS + Dual bq25970)." -ForegroundColor Green
+        if (-not $NoRestart) { Restart-BattDevice }
+    }
     "status" {
         $v = (Get-ItemProperty -Path $regPath -Name "FastCharge" -ErrorAction SilentlyContinue).FastCharge
         $desc = switch ($v) {
             0 { "0 (OFF - stock 1.5A)" }
             2 { "2 (18W - 3.5A FCC)" }
+            3 { "3 (SOC/Thermal Curve + 11V PPS + Dual bq25970)" }
             default { "1 (Default Safe 15W - 3.0A)" }
         }
         Write-Host "FastCharge Mode: $desc" -ForegroundColor Cyan

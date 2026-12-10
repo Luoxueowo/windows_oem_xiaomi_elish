@@ -34,12 +34,13 @@
 #define PM8150B_SID               2U
 #define USBIN_PERPH_TYPE_REG      0x1304U
 #define USBIN_PERPH_SUBTYPE_REG   0x1305U
-#define TYPE_C_STATUS_4_REG       0x130EU
+#define TYPE_C_SRC_STS_REG        0x1508U
+#define TYPE_C_MISC_STS_REG       0x150BU
 #define USBIN_INT_RT_STS_REG      0x1310U
-#define TYPEC_DFP_MODE            BIT7
-#define TYPEC_VBUS_STATUS         BIT6
-#define TYPEC_VBUS_ERROR          BIT5
-#define TYPEC_DEBOUNCE_DONE       BIT4
+#define TYPEC_DFP_MODE            BIT6
+#define TYPEC_VBUS_STATUS         BIT5
+#define TYPEC_VBUS_ERROR          BIT4
+#define TYPEC_DEBOUNCE_DONE       BIT3
 #define TYPEC_CC_ATTACHED         BIT0
 #define USBIN_SRC_PRESENT         BIT4
 
@@ -224,7 +225,7 @@ EnableElishOtgIfAttached (
 
   TypecStatus = 0;
   for (Retry = 0; Retry < 30; Retry++) {
-    Status = SpmiReadByte (TYPE_C_STATUS_4_REG, &TypecStatus);
+    Status = SpmiReadByte (TYPE_C_MISC_STS_REG, &TypecStatus);
     if (EFI_ERROR (Status)) {
       return Status;
     }
@@ -233,16 +234,16 @@ EnableElishOtgIfAttached (
       return EFI_ACCESS_DENIED;
     }
 
-    if ((TypecStatus & (TYPEC_CC_ATTACHED | TYPEC_DEBOUNCE_DONE | TYPEC_DFP_MODE)) ==
-        (TYPEC_CC_ATTACHED | TYPEC_DEBOUNCE_DONE | TYPEC_DFP_MODE)) {
+    if ((TypecStatus & (TYPEC_CC_ATTACHED | TYPEC_DFP_MODE)) ==
+        (TYPEC_CC_ATTACHED | TYPEC_DFP_MODE)) {
       break;
     }
 
     MicroSecondDelay (10000);
   }
 
-  if ((TypecStatus & (TYPEC_CC_ATTACHED | TYPEC_DEBOUNCE_DONE | TYPEC_DFP_MODE)) !=
-      (TYPEC_CC_ATTACHED | TYPEC_DEBOUNCE_DONE | TYPEC_DFP_MODE)) {
+  if ((TypecStatus & (TYPEC_CC_ATTACHED | TYPEC_DFP_MODE)) !=
+      (TYPEC_CC_ATTACHED | TYPEC_DFP_MODE)) {
     /* Nothing attached as DFP at boot; keep 5V OTG off to save power. */
     return EFI_NOT_FOUND;
   }

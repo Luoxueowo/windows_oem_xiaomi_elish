@@ -18,3 +18,5 @@
 | `elish-usb-inbox/` | `USB\*` 通用类 ID 的 DriverDatabase 索引 | 根据实际接入设备展示 |
 | `elish-torch/` | 后置闪光灯/手电筒 (PM8150L SPMI) | `Xiaomi Pad 5 Pro PM8150L Torch LED` |
 | `elish-rtc/` | PM8150 硬件 RTC 开机校时与自动偏移学习 (WDM) | 系统服务 `elish-rtc` |
+| `elish-gpu/` | Adreno 650 GPU 解耦上电、SMMU/GMU 探测与 `a650_zap` 鉴权 (WDM) | 系统服务 `elish-gpu` |
+| `elish-rgpu/` | Adreno 650 WDDM 2.0 解耦渲染与显示驱动 (KMD) | `Qualcomm Adreno 650 (elish)` (`ROOT\ELISHGPU`) |

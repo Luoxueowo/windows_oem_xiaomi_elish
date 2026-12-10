@@ -71,15 +71,16 @@ try {
 
     if ([ElishOtgNative]::DeviceIoControl($h, $IOCTL_STATUS_EX, $null, 0, $out, 8, [ref]$ret, [IntPtr]::Zero)) {
         $otgOn   = ($out[0] -band 1) -ne 0
-        $chgIn   = (($out[1] -band 0x10) -ne 0) -or (($out[2] -band 0x40) -ne 0)
-        $dfp     = ($out[2] -band 0x91) -eq 0x91
+        $chgIn   = (($out[1] -band 0x10) -ne 0) -or ((-not $otgOn) -and (($out[2] -band 0x20) -ne 0))
+        $dfp     = (($out[2] -band 0x01) -ne 0) -and ((($out[2] -band 0x40) -ne 0) -or (($out[3] -band 0x0C) -ne 0))
         $autoOn  = $out[5] -ne 0
-        Write-Host ("Status -> AutoMode: {0} | 5V OTG: {1} | External VBUS: {2} | DFP(Host) Attached: {3} | TYPEC_STS4=0x{4:X2}" -f `
+        Write-Host ("Status -> AutoMode: {0} | 5V OTG: {1} | External VBUS: {2} | DFP(Host) Attached: {3} | TYPEC_MISC=0x{4:X2} TYPEC_SRC=0x{5:X2}" -f `
             ($(if($autoOn){"ON"}else{"OFF"})),
             ($(if($otgOn){"ON"}else{"OFF"})),
             ($(if($chgIn){"YES"}else{"NO"})),
             ($(if($dfp){"YES"}else{"NO"})),
-            $out[2])
+            $out[2],
+            $out[3])
     }
 } finally {
     $h.Dispose()

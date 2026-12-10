@@ -9,6 +9,8 @@
 | `elish-batt.ps1` | 切换 PM8150B 充电功率档位并查看实时电压/电流/功率/温度（`off`/`15w`/`18w`/`status`） | `powershell -ExecutionPolicy Bypass -File "\\tsclient\C\Users\Administrator\Desktop\windows_oem_xiaomi_elish\Platform\Extensions\Scripts\elish-batt.ps1" status` |
 | `elish-ab-slot.ps1` | 查看 UFS `boot_a`/`boot_b` 状态并标记 `successful_boot=1`，防止连续重启后回退 `boot_a` 或进 `fastboot` | `powershell -ExecutionPolicy Bypass -File "\\tsclient\C\Users\Administrator\Desktop\windows_oem_xiaomi_elish\Platform\Extensions\Scripts\elish-ab-slot.ps1" -MarkSuccessful` |
 
+| `elish-gpu.ps1` | 查看 WDDM 2.0 (`17_elish-rgpu`) 与硬件状态，切换 DWM 桌面显示加速开关（`status`/`display-on`/`display-off`/`debug-on`/`debug-off`/`auth`） | `powershell -ExecutionPolicy Bypass -File "\\tsclient\C\Users\Administrator\Desktop\windows_oem_xiaomi_elish\Platform\Extensions\Scripts\elish-gpu.ps1" status` |
+
 ## `elish-ab-slot.ps1` 使用说明
 - **仅查看当前槽位状态（只读，不写入磁盘）**：
   ```powershell

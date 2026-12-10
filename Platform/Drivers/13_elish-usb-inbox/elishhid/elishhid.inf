@@ -8,7 +8,7 @@ Class       = HIDClass
 ClassGUID   = {745a17a0-74d3-11d0-b6fe-00a0c90f57da}
 Provider    = %Prov%
 CatalogFile = elishhid.cat
-DriverVer   = 12/09/2026,26.1209.723.8
+DriverVer   = 12/10/2026,26.1210.451.25
 PnpLockdown = 1
 
 [ControlFlags]
