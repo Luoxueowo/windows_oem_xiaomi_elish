@@ -54,7 +54,7 @@ Sources/elish-rgpu/
 - WDDM KMD v2 中的 MSM Escape、GEM/BO、共享 BO、Syncobj/timeline 同步和 `TOPAZGPU_ALLOC` 解析。
 - Turnip WDDM winsys 对接新 Escape ABI，按 KMD 查询 GPU/GMEM/UBWC 信息，并维持独立的安全默认策略。
 - DXVK D3D11 UMD，调用 Turnip Vulkan ICD；ARM64、x64、x86 三种架构均有独立 DLL 和 ICD 清单。
-- KMD 硬件启动部分继续使用 Elish 原有代码。MatePad 专用 DCVS 符号由 `gmu_dcvs_compat.c` 提供静态兼容桩，不启动额外 DCVS 工作线程、不新增 HFI/RPMh 投票；频率查询值固定为当前 Elish 525 MHz OPP。标准 GDI 共享面由 CPU Lock2 + staging copy 兜底，不启用 GDI/ESTD 的任意外部 GPU VA 导入。
+- KMD 硬件启动部分继续使用 Elish 原有代码。不启动额外 DCVS 工作线程、不新增 HFI/RPMh 投票；频率查询值固定为当前 Elish 525 MHz OPP。标准 GDI 共享面由 CPU Lock2 + staging copy 兜底，不启用 GDI/ESTD 的任意外部 GPU VA 导入。
 
 ## 驱动包结构与安装逻辑
 
