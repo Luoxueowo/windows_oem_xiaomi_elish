@@ -39,7 +39,7 @@ struct elish_submit {
 struct elish_adapter_info {
     unsigned int magic;         /* 0x454c4750 */
     unsigned int version;       /* ELISH_ABI_VERSION */
-    unsigned int chip_id;       /* 0x06050001: A650 v1 as turnip's fd_dev_id expects */
+    unsigned int chip_id;       /* 0x06050002: Elish A650 chip id */
     unsigned int gmem_size;     /* bytes */
     unsigned long long va_min;  /* ELISH_GPU_VA_MIN */
     unsigned long long va_max;  /* ELISH_GPU_VA_MAX */
@@ -92,6 +92,17 @@ struct elish_escape_fbinfo {
     unsigned long long size;    /* out: pitch * height */
 };
 
+/* R2 (2026-12-06, landscape): the committed VidPN path rotation (D3DKMDT_VPPR_*: 1 identity, 2 = 90,
+ * 3 = 180, 4 = 270 degrees clockwise).  With 90 / 270 the desktop is EG_FB_H x EG_FB_W; elishumd draws
+ * it rotated into the framebuffer, the KMD rotates every CPU write itself. */
+#define ELISH_ESCAPE_ROT_MAGIC 0x544F5245u      /* "EROT" */
+struct elish_escape_rot {
+    unsigned int magic;         /* in */
+    unsigned int version;       /* out: 1 */
+    unsigned int rotation;      /* out */
+    unsigned int reserved;
+};
+
 /* D1b-5b (2026-11-24): diagnostics - compare up to 32 framebuffer rows with the caller's mapped copy of
  * the frame (rows[] = row numbers; flags bit 0: source is RGBA).  Colour bits only (alpha/X ignored).
  * Out: mismatching pixels and the first one. */
@@ -133,6 +144,7 @@ struct elish_escape_scanpos {
  * buffer: 0 / 1 = flip to it (waits for a previous pending flip first), ELISH_FLIP_WAIT = wait up to
  * max_wait_us for the pending flip, ELISH_FLIP_QUERY = only report.  Not supported = single buffer. */
 #define ELISH_FB1_GPU_VA           0x31000000ull
+#define ELISH_FB2_GPU_VA           0x32000000ull
 #define ELISH_ESCAPE_FLIP_MAGIC    0x504C4645u    /* "EFLP" */
 #define ELISH_FLIP_QUERY           0xFFFFFFFEu
 #define ELISH_FLIP_WAIT            0xFFFFFFFFu
@@ -140,12 +152,13 @@ struct elish_escape_flip {
     unsigned int magic;         /* in */
     unsigned int buffer;        /* in */
     unsigned int max_wait_us;   /* in (ELISH_FLIP_WAIT) */
-    unsigned int version;       /* out: 1 */
+    unsigned int version;       /* out: 1 (double) or 2 (triple) */
     unsigned int front;         /* out: buffer programmed last */
     unsigned int pending;       /* out: 1 = not latched yet */
     unsigned int waited_us;     /* out: ~0u = the wait timed out */
     unsigned int timeouts;      /* out: flip waits that timed out so far */
     unsigned long long gpu_va1; /* out: ELISH_FB1_GPU_VA */
+    unsigned long long gpu_va2; /* out: ELISH_FB2_GPU_VA if triple-buffering active, else 0 */
 };
 
 /* D1b-4a (2026-11-21): runtime primary allocations for DWM's flip chain.  elishumd makes one
@@ -162,6 +175,8 @@ struct elish_primary_info {
     unsigned int width, height, pitch, format;  /* format: D3DDDIFORMAT */
     unsigned int vidpn_source;
     unsigned int flags;             /* bit 0: pixels arrive by escape (do not copy this allocation) */
+    unsigned int rotation;          /* R9, version 2: DXGI_DDI_MODE_ROTATION of the mode (1-4 = D3DDDI_ROTATION) */
 };
+
 
 #endif

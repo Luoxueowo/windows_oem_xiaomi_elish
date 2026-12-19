@@ -16,3 +16,5 @@
   ASL|Kona/PPTT.aml
   ASL|elish-sensors.aml
   ASL|elish-audio.aml
+  ASL|elish-gpu.aml
+  ASL|elish-smmu.aml

@@ -1,0 +1,80 @@
+; elishrgpu.inf - Elish Adreno 650 WDDM KMD v2 + Elish A650 firmware.
+; DXVK D3D11 UMD and Mesa Turnip ICD are installed by Install/install-all.ps1,
+; not into DriverStore, to keep user-mode payload architecture-separated.
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = Display
+ClassGuid   = {4D36E968-E325-11CE-BFC1-08002BE10318}
+Provider    = %Mfg%
+DriverVer   = 12/19/2026,26.1219.1053.53
+CatalogFile = elishrgpu.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+ElishGpu.Files = 13
+; DIRID 12 resolves to %SystemRoot%\System32\drivers\elish-gpu.
+ElishGpu.Firmware = 12,elish-gpu
+
+[SourceDisksNames]
+1 = %Disk%,,,""
+
+[SourceDisksFiles]
+elishrgpu.sys = 1
+a650_gmu.bin = 1
+a650_sqe.fw = 1
+a650_zap.elf = 1
+
+[Manufacturer]
+%Mfg% = ElishGpu.Models, NTarm64.10.0...19041
+
+[ElishGpu.Models.NTarm64.10.0...19041]
+%DeviceName% = ElishGpu_Inst, ROOT\ELISHGPU
+
+[ElishGpu_Inst]
+FeatureScore = F8
+CopyFiles    = ElishGpu.Files, ElishGpu.Firmware
+AddReg       = ElishGpu_AddReg
+
+[ElishGpu.Files]
+elishrgpu.sys
+
+[ElishGpu.Firmware]
+a650_gmu.bin
+a650_sqe.fw
+a650_zap.elf
+
+[ElishGpu_AddReg]
+HKR,, HardwareInformation.AdapterString, %REG_BINARY%, 41,00,64,00,72,00,65,00,6E,00,6F,00,20,00,36,00,35,00,30,00,00,00
+HKR,, HardwareInformation.ChipType,      %REG_BINARY%, 41,00,36,00,35,00,30,00,00,00
+HKR,, HardwareInformation.MemorySize,    %REG_DWORD%,  0
+HKR,, UserModeDriverName,    %REG_MULTI_SZ%, elish_d3d11umd.dll
+HKR,, UserModeDriverNameX64, %REG_MULTI_SZ%, elish_d3d11umd_x64.dll
+HKR,, UserModeDriverNameWow, %REG_MULTI_SZ%, elish_d3d11umd_x86.dll
+HKR,, SoftGPUAdapter, %REG_DWORD%, 1
+
+[ElishGpu_Inst.HW]
+AddReg = ElishGpu_HW_AddReg
+
+[ElishGpu_HW_AddReg]
+HKR,, SoftGPUAdapter, %REG_DWORD%, 1
+
+[ElishGpu_Inst.Services]
+AddService = elishrgpu, 0x00000002, ElishGpu_Service
+
+[ElishGpu_Service]
+DisplayName    = %DeviceName%
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 0
+LoadOrderGroup = Video
+ServiceBinary  = %13%\elishrgpu.sys
+
+[Strings]
+Mfg         = "elish"
+Disk        = "elish GPU driver"
+DeviceName  = "Qualcomm Adreno 650 (elish)"
+REG_DWORD   = 0x00010001
+REG_BINARY  = 0x00000001
+REG_MULTI_SZ = 0x00010000

@@ -1,6 +1,6 @@
 # Sources — 驱动源码总览
 
-本目录包含小米平板 5 Pro 的全部 13 个自研驱动源码工程及 `elish-pep` 上游说明，每个子目录均自带独立 `.vcxproj` 与 `README.md`。
+本目录包含小米平板 5 Pro 的 16 个自研驱动源码工程及各自的说明。
 
 | 目录 | 功能 | 设备管理器显示名称 |
 |---|---|---|
@@ -18,5 +18,7 @@
 | `elish-usb-inbox/` | `USB\*` 通用类 ID 的 DriverDatabase 索引 | 根据实际接入设备展示 |
 | `elish-torch/` | 后置闪光灯/手电筒 (PM8150L SPMI) | `Xiaomi Pad 5 Pro PM8150L Torch LED` |
 | `elish-rtc/` | PM8150 硬件 RTC 开机校时与自动偏移学习 (WDM) | 系统服务 `elish-rtc` |
-| `elish-gpu/` | Adreno 650 GPU 解耦上电、SMMU/GMU 探测与 `a650_zap` 鉴权 (WDM) | 系统服务 `elish-gpu` |
-| `elish-rgpu/` | Adreno 650 WDDM 2.0 解耦渲染与显示驱动 (KMD) | `Qualcomm Adreno 650 (elish)` (`ROOT\ELISHGPU`) |
+| `elish-rgpu/` | Adreno 650 WDDM KMD + DXVK D3D11 UMD + Mesa Turnip Vulkan ICD | `Qualcomm Adreno 650 (elish)` (`ROOT\ELISHGPU`) |
+
+构建入口和 Windows 原生工具链要求见 [`elish-rgpu/README.md`](elish-rgpu/README.md)。`elish-rgpu\build-mesa.ps1` 默认构建 ARM64/x64/x86 的 DXVK D3D11 UMD 与 Turnip Vulkan ICD 共六个 DLL；可通过 `build-all.ps1 -BuildMesa -MesaComponents DXVK|Turnip` 只重编一个用户态组件，并保留另一个组件的产物和构建缓存。
+

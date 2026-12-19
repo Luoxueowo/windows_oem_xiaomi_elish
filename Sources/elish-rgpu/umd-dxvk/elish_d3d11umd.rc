@@ -1,0 +1,29 @@
+#include <winver.h>
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION    31,0,128,0
+ PRODUCTVERSION 31,0,128,0
+ FILEFLAGSMASK  VS_FFI_FILEFLAGSMASK
+ FILEFLAGS      0x0L
+ FILEOS         VOS_NT_WINDOWS32
+ FILETYPE       VFT_DRV
+ FILESUBTYPE    VFT2_DRV_DISPLAY
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName",      "Xiaomi Pad 5 Pro Elish / Qualcomm Adreno 650"
+            VALUE "FileDescription",  "Elish Adreno 650 D3D11 User Mode Driver (DXVK/Turnip)"
+            VALUE "FileVersion",      "31.0.200.0"
+            VALUE "InternalName",     "elish_d3d11umd"
+            VALUE "OriginalFilename", "elish_d3d11umd.dll"
+            VALUE "ProductName",      "Elish Adreno 650 Graphics Driver v2"
+            VALUE "ProductVersion",   "31.0.200.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

@@ -1,0 +1,4 @@
+LIBRARY elish_d3d11umd_x64.dll
+EXPORTS
+    OpenAdapter10_2
+    A650D11SetWsiShell

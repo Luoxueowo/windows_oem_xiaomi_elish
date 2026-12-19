@@ -18,6 +18,11 @@
 VOID (*g_HfiPollHook)(PVOID Context) = NULL;
 PVOID g_HfiPollContext = NULL;
 
+// Q1b (2026-12-11): DDR bandwidth through the GMU (pipa method), so no apps RSC TCS is needed
+// (QualcommPEP owns those).  0 = one "off" level as before; 1 = second level with the G4 "linux"
+// BCM votes, voted together with the GPU frequency.  Set by gpu_boot.c from GmuDdrVote.
+ULONG g_HfiDdrLevel = 0;
+
 #define GMU_HOST2GMU_INTR_SET   R(0x5194u)
 #define GMU_GMU2HOST_INTR_CLR   R(0x5191u)
 #define GMU_GMU2HOST_INTR_INFO  R(0x5192u)
@@ -282,6 +287,8 @@ static const GMU_OPP g_gpuOpps[] = {
     { 490000, 192 },        // SVS_L1
     { 525000, 224 },        // SVS_L2
 };
+#define ELISH_GPU_PERF_INDEX 5u   // f525: index into g_gpuOpps for the GX_BW_PERF_VOTE
+C_ASSERT(ELISH_GPU_PERF_INDEX < RTL_NUMBER_OF(g_gpuOpps));
 static const GMU_OPP g_gmuOpps[] = {
     { 0, 0 },               // off
     { 200000, 48 },         // MIN_SVS
@@ -407,6 +414,15 @@ static BOOLEAN HfiSendBwTable(HFI_STATE *hfi)
     msg.CnocCmdsAddrs[0] = 0x500A4;
     msg.CnocCmdsData[0][0] = 0x40000000;
     msg.CnocCmdsData[1][0] = 0x60000001;
+    if (g_HfiDdrLevel == 1u) {
+        // Level 1: same BCM votes the G4 PEP thread sent on the apps RSC (MC0 / SH0 / ACV),
+        // BCM_TCS_CMD(commit, valid, x, y) = (1<<30) | (1<<29) | x<<14 | y.
+        msg.BwLevelNum = 2;
+        msg.DdrCmdsData[1][0] = (1u << 30) | (1u << 29) | 10690u;
+        msg.DdrCmdsData[1][1] = (1u << 30) | (1u << 29) | 7216u;
+        msg.DdrCmdsData[1][2] = (1u << 30) | (1u << 29) | (8u << 14) | 8u;
+    }
+    hfi->Gmu->Log(hfi->Gmu->LogContext, "hfi bw levels (Q1b GmuDdrVote)", msg.BwLevelNum);
     return HfiSend(hfi, HFI_H2F_MSG_BW_TABLE, (ULONG *)&msg,
                    sizeof(msg) / sizeof(ULONG), NULL, 0);
 }
@@ -491,9 +507,14 @@ BOOLEAN GmuHfiStepMessage(GMU_CONTEXT *gmu, ULONG step)
     case 7:
         // Linux a6xx_hfi_set_freq (HFI_H2F_MSG_GX_BW_PERF_VOTE = 30): ack_type 1, the
         // perf table index, bw 0.  Index 1 = 305 MHz, the lowest real level.
+        // f525 (2026-12-08): index 5 = 525 MHz SVS_L2, the highest level every speed bin
+        // supports (g_gpuOpps).  The desktop ran at 305 MHz since v0.33.
         vote[1] = 1;
-        vote[2] = 1;
-        vote[3] = 0;
+        vote[2] = ELISH_GPU_PERF_INDEX;
+        gmu->Log(gmu->LogContext, "hfi gpu perf index", ELISH_GPU_PERF_INDEX);
+        gmu->Log(gmu->LogContext, "  khz", g_gpuOpps[ELISH_GPU_PERF_INDEX].FreqKhz);
+        vote[3] = (g_HfiDdrLevel == 1u) ? 1u : 0u;     // Q1b: bw table index
+        gmu->Log(gmu->LogContext, "hfi bw index", vote[3]);
         return HfiSend(&g_hfi, 30, vote, 4, NULL, 0);
     default:
         return FALSE;

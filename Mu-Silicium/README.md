@@ -26,7 +26,7 @@
 - `Platforms/Xiaomi/elishPkg/Include/`：`APRIORI.inc`、`DXE.inc`、`RAW.inc`（已禁用不兼容的 `PIL*`/`SPSS*`/`LimitsDxe`/`QcomChargerDxeLA`）。
 - `Platforms/Xiaomi/elishPkg/Library/`：`MemoryMapLib`（包含 `GCC`、`PCIE_0_PARF_PHY`、`PCIE_0_AXI`、`QTEE`/`TZApps`/`CPU Vectors`）、`ConfigurationMapLib`、`KeypadDeviceLib`。
 - `Platforms/Xiaomi/elishPkg/Drivers/PcieInitDxe/`：PCIe0 启动 (bring-up) DXE 驱动。
-- `Silicium-ACPI/Platforms/Xiaomi/elish/`：独立的 `elish` ACPI 表（`DSDT.aml`、`AcpiTables.inf` 以及 `make_elish_k.py` 生成脚本）。
+- `Silicium-ACPI/Platforms/Xiaomi/elish/`：独立的 `elish` ACPI 表（`DSDT.aml`、`AcpiTables.inf`）。
 
 ## 编译说明 (Ubuntu 24.04 x64)
 

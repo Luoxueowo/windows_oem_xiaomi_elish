@@ -48,3 +48,14 @@ BOOLEAN GmuHfiOobGpuSet(GMU_CONTEXT *Gmu);                 // v0.33: GX on via t
 // v0.28: called right after the doorbell and after every 5 ms wait chunk, when set.
 extern VOID (*g_HfiPollHook)(PVOID Context);
 extern PVOID g_HfiPollContext;
+extern ULONG g_HfiDdrLevel;     // Q1b: 0 = bw table "off" only, 1 = + DDR level voted with the GPU freq
+
+
+/* KMD v2 compatibility surface. These routines expose Elish's existing fixed HFI OPP
+ * without starting a DCVS worker or changing the verified GMU power/clock sequence. */
+ULONG GmuHfiGetCurrentFreqKhz(VOID);
+VOID GmuDcvsNotifySubmit(VOID);
+VOID GmuDcvsNotifyFState(ULONG FState);
+VOID GmuDcvsSetSuspended(BOOLEAN Suspended);
+VOID GmuDcvsGetStats(ULONG *PerfIndex, ULONG *FreqKhz, ULONG *BoostCount, ULONG *IdleCount, ULONG *SubmitSeq);
+VOID GmuDcvsGetPowerStats(ULONG *FState, ULONG *FStateTransitions, ULONG *Suspended, ULONG *HfiFails);

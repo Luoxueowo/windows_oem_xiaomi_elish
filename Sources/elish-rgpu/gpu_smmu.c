@@ -57,7 +57,7 @@
 #define SMMU_TCR_ORGN0_NC   (0u << 10)
 #define SMMU_TCR_SH0_NONE   (0u << 12)
 #define SMMU_TCR_TG0_4K     (0u << 14)
-#define SMMU_TCR_PASIZE_36  (1u << 0)       // 36-bit PA in TCR2[2:0] for stage 1
+#define SMMU_TCR_PASIZE_32  (0u << 16)      // in TCR2 for stage 1
 #define SMMU_TCR2_SEP_UPSTREAM (7u << 15)
 #define SMMU_TCR2_AS        (1u << 4)
 
@@ -236,7 +236,7 @@ BOOLEAN GpuSmmuCommit(GPU_SMMU_CONTEXT *smmu, ULONG streamId, ULONG streamMask)
               SMMU_TCR_T0SZ_32 | SMMU_TCR_EPD1 | SMMU_TCR_IRGN0_NC |
               SMMU_TCR_ORGN0_NC | SMMU_TCR_SH0_NONE | SMMU_TCR_TG0_4K);
     SmmuWrite(smmu, SmmuCbReg(smmu, SMMU_CB_TCR2),
-              SMMU_TCR_PASIZE_36 | SMMU_TCR2_SEP_UPSTREAM | SMMU_TCR2_AS);
+              SMMU_TCR_PASIZE_32 | SMMU_TCR2_SEP_UPSTREAM | SMMU_TCR2_AS);
     SmmuWrite(smmu, SmmuCbReg(smmu, SMMU_CB_MAIR0), SMMU_MAIR0_VALUE);
     SmmuWrite(smmu, SmmuCbReg(smmu, SMMU_CB_MAIR1), 0);
     SmmuWrite(smmu, SmmuCbReg(smmu, SMMU_CB_CONTEXTIDR), 0);
