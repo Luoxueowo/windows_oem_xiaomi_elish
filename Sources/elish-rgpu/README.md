@@ -119,13 +119,13 @@ pip install --upgrade meson ninja mako pyyaml packaging ply
 
 ```powershell
 # 在 Windows x64 工作机的管理员 PowerShell 中执行：默认同时重建 Turnip + DXVK
-.\Install\build-all.ps1 -Only 16_elish-rgpu -BuildMesa
+.\Install\build-all.ps1 -Only elish-rgpu -BuildMesa
 
 # 只重建 DXVK D3D11 UMD（三架构），保留现有 Turnip DLL/ICD
-.\Install\build-all.ps1 -Only 16_elish-rgpu -BuildMesa -MesaComponents DXVK
+.\Install\build-all.ps1 -Only elish-rgpu -BuildMesa -MesaComponents DXVK
 
 # 只重建 Mesa Turnip Vulkan ICD（三架构），保留现有 DXVK DLL
-.\Install\build-all.ps1 -Only 16_elish-rgpu -BuildMesa -MesaComponents Turnip
+.\Install\build-all.ps1 -Only elish-rgpu -BuildMesa -MesaComponents Turnip
 
 # 完成构建/签名后，在平板管理员 PowerShell 安装
 .\Install\install-all.ps1
