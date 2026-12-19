@@ -155,16 +155,16 @@ pip install --upgrade meson ninja mako pyyaml packaging ply
 - `-Components All|Turnip|DXVK`：默认 `All`；`Turnip` 只构建三架构 Vulkan ICD，`DXVK` 只构建三架构 D3D11 UMD。未选组件的构建目录和包内 DLL/ICD 保留；若另一个组件尚未生成，当前组件仍可独立编译，但包会标记为不完整并延后 KMD 签名/CAT，补齐另一组件后才可安装。
 - `-RunHostTests`：可选手动运行 MSM Escape/BO/Syncobj Windows 主机单元测试；默认不执行重复的审计/回归扫描。
 
-`build-all.ps1 -BuildMesa` 默认重建 DXVK + Turnip 的全部六个用户态 DLL；使用 `-MesaComponents DXVK` 只重建三个 D3D11 UMD，使用 `-MesaComponents Turnip` 只重建三个 Vulkan ICD。也可传入 `-MesaComponents DXVK,Turnip` 显式同时构建两者（与默认 `All` 等价）。选择性重建只清理被选组件的包内 DLL/ICD，保留未选组件的 DLL/ICD 和构建缓存；若未选组件包内文件缺失，脚本先尝试从其现有构建缓存复用；缓存也不存在时仍会完成所选组件和 KMD 编译，并留下 `GPU_PACKAGE_INCOMPLETE.txt`；此时不签名 KMD SYS、不生成 CAT，且安装脚本会拒绝安装。之后补建缺少的组件，所有运行文件齐全时会自动删除标记并完成 SYS 签名/CAT 生成。DXVK-only 不进入 Mesa 源码/overlay/Meson/tar 流程；Turnip-only 不克隆或更新 DXVK。普通构建不会删除或重新解压 Mesa 源码。只有显式使用 `-ForceMesaSource` 才会重置 Mesa/Turnip 源代码和构建缓存。常规 `build-all.ps1 -Only 16_elish-rgpu` 在九个用户态运行文件齐全时复用用户态，仅重建/签名 KMD；`GPU_BUILD_INFO.txt` 只保存在 `Sources\elish-rgpu\out\build-info`，不作为包完整性条件。
+`build-all.ps1 -BuildMesa` 默认重建 DXVK + Turnip 的全部六个用户态 DLL；使用 `-MesaComponents DXVK` 只重建三个 D3D11 UMD，使用 `-MesaComponents Turnip` 只重建三个 Vulkan ICD。也可传入 `-MesaComponents DXVK,Turnip` 显式同时构建两者（与默认 `All` 等价）。选择性重建只清理被选组件的包内 DLL/ICD，保留未选组件的 DLL/ICD 和构建缓存；若未选组件包内文件缺失，脚本先尝试从其现有构建缓存复用；缓存也不存在时仍会完成所选组件和 KMD 编译，并留下 `GPU_PACKAGE_INCOMPLETE.txt`；此时不签名 KMD SYS、不生成 CAT，且安装脚本会拒绝安装。之后补建缺少的组件，所有运行文件齐全时会自动删除标记并完成 SYS 签名/CAT 生成。DXVK-only 不进入 Mesa 源码/overlay/Meson/tar 流程；Turnip-only 不克隆或更新 DXVK。普通构建不会删除或重新解压 Mesa 源码。只有显式使用 `-ForceMesaSource` 才会重置 Mesa/Turnip 源代码和构建缓存。常规 `build-all.ps1 -Only elish-rgpu` 在九个用户态运行文件齐全时复用用户态，仅重建/签名 KMD；`GPU_BUILD_INFO.txt` 只保存在 `Sources\elish-rgpu\out\build-info`，不作为包完整性条件。
 
 首次只想单独构建 DXVK、且 Turnip 缓存也不存在时，可分两次完成：
 
 ```powershell
 # 先构建 DXVK；若无可复用的 Turnip 缓存，会输出不可安装的部分包
-.\Install\build-all.ps1 -Only 16_elish-rgpu -BuildMesa -MesaComponents DXVK
+.\Install\build-all.ps1 -Only elish-rgpu -BuildMesa -MesaComponents DXVK
 
 # 再构建 Turnip；自动完成整个包的 KMD 签名和 CAT
-.\Install\build-all.ps1 -Only 16_elish-rgpu -BuildMesa -MesaComponents Turnip
+.\Install\build-all.ps1 -Only elish-rgpu -BuildMesa -MesaComponents Turnip
 ```
 
 第一次的部分包只用于保存已编译结果，不要安装；第二次补齐全部九个 UMD/ICD 文件后才会得到可安装包。若未选组件的三架构缓存已经存在，则会自动从缓存恢复到驱动包，不需要再构建它。
