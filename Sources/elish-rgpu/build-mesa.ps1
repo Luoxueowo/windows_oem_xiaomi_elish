@@ -13,6 +13,8 @@ param(
     [int]$Jobs = 0,
     [ValidateSet('All', 'Turnip', 'DXVK')]
     [string[]]$Components = @('All'),
+    [ValidateSet('All', 'elish_d3d11umd.dll', 'elish_d3d11umd_x64.dll', 'elish_d3d11umd_x86.dll')]
+    [string]$OnlyDxvkDll = 'All',
     [switch]$RunHostTests
 )
 
@@ -32,6 +34,25 @@ else {
 }
 if (-not $BuildTurnip -and -not $BuildDxvk) {
     throw 'Select at least one component: -Components All, Turnip, or DXVK.'
+}
+
+$allDxvkBuilds = @(
+    @{ Arch = 'arm64'; Prefix = 'aarch64-w64-mingw32'; Name = 'elish_d3d11umd'; Def = 'elish_d3d11umd.def'; ExtraLd = '' },
+    @{ Arch = 'x64'; Prefix = 'x86_64-w64-mingw32'; Name = 'elish_d3d11umd_x64'; Def = 'elish_d3d11umd_x64.def'; ExtraLd = '' },
+    @{ Arch = 'x86'; Prefix = 'i686-w64-mingw32'; Name = 'elish_d3d11umd_x86'; Def = 'elish_d3d11umd_x86.def'; ExtraLd = '-Wl,--kill-at' }
+)
+if ($OnlyDxvkDll -ne 'All') {
+    if (-not $BuildDxvk -or $BuildTurnip) {
+        throw '-OnlyDxvkDll requires -Components DXVK (it cannot be combined with Turnip/All).'
+    }
+    if ($Force) {
+        throw '-OnlyDxvkDll cannot be combined with -Force; this mode preserves every unselected DXVK cache and package file.'
+    }
+    $selectedDxvkBuilds = @($allDxvkBuilds | Where-Object { ($_.Name + '.dll') -ieq $OnlyDxvkDll })
+    if ($selectedDxvkBuilds.Count -ne 1) { throw "Unsupported DXVK DLL target: $OnlyDxvkDll" }
+}
+else {
+    $selectedDxvkBuilds = @($allDxvkBuilds)
 }
 if ($ForceMesaSource -and -not $BuildTurnip) {
     throw '-ForceMesaSource requires -Components Turnip or All.'
@@ -310,7 +331,18 @@ $cygpathExe = Join-Path $msysUsrBin 'cygpath.exe'
 
 if (-not (Test-Path -LiteralPath $llvmBin -PathType Container)) { throw "llvm-mingw bin directory not found: $llvmBin. Install the Windows x86_64 host release and pass -LlvmBin." }
 if (-not (Test-Path -LiteralPath $glslangSource -PathType Leaf)) { throw "glslangValidator.exe not found: $glslangSource. Install the Windows glslang binary and pass -GlslangExe." }
-foreach ($required in @('llvm-ar.exe', 'llvm-strip.exe', 'aarch64-w64-mingw32-clang.exe', 'aarch64-w64-mingw32-clang++.exe', 'aarch64-w64-mingw32-windres.exe', 'x86_64-w64-mingw32-clang.exe', 'x86_64-w64-mingw32-clang++.exe', 'x86_64-w64-mingw32-windres.exe', 'i686-w64-mingw32-clang.exe', 'i686-w64-mingw32-clang++.exe', 'i686-w64-mingw32-windres.exe')) {
+$requiredLlvmTools = @('llvm-ar.exe', 'llvm-strip.exe')
+$requiredCompilerPrefixes = @()
+if ($BuildTurnip) {
+    $requiredCompilerPrefixes += @('aarch64-w64-mingw32', 'x86_64-w64-mingw32', 'i686-w64-mingw32')
+}
+if ($BuildDxvk) {
+    $requiredCompilerPrefixes += @($selectedDxvkBuilds | ForEach-Object { $_.Prefix })
+}
+foreach ($prefix in @($requiredCompilerPrefixes | Select-Object -Unique)) {
+    $requiredLlvmTools += @("$prefix-clang.exe", "$prefix-clang++.exe", "$prefix-windres.exe")
+}
+foreach ($required in @($requiredLlvmTools | Select-Object -Unique)) {
     if (-not (Test-Path -LiteralPath (Join-Path $llvmBin $required) -PathType Leaf)) { throw "Required llvm-mingw tool missing: $(Join-Path $llvmBin $required)" }
 }
 $requiredMsysTools = @()
@@ -386,9 +418,11 @@ $dxvkPayload = @(
 if ($BuildTurnip) {
     foreach ($relative in $turnipPayload) { Remove-Item -LiteralPath (Join-Path $OutputDirectory $relative) -Force -ErrorAction SilentlyContinue }
 }
-if ($BuildDxvk) {
+if ($BuildDxvk -and $OnlyDxvkDll -eq 'All') {
     foreach ($relative in $dxvkPayload) { Remove-Item -LiteralPath (Join-Path $OutputDirectory $relative) -Force -ErrorAction SilentlyContinue }
 }
+# A single-DLL update deliberately leaves the previous package copy in place until
+# the new DLL has compiled and passed the non-empty output check. This is rollback-safe.
 
 # The top-level build-all.ps1 enables this by default for an explicit -BuildMesa request.
 # Only build directories for the requested components are removed; source trees and the
@@ -403,11 +437,9 @@ if ($CleanBuildDirectories) {
         )
     }
     if ($BuildDxvk) {
-        $cleanBuildPaths += @(
-            (Join-Path $mesaDirectory 'build-dxvk-arm64'),
-            (Join-Path $mesaDirectory 'build-dxvk-x64'),
-            (Join-Path $mesaDirectory 'build-dxvk-x86')
-        )
+        $cleanBuildPaths += @($selectedDxvkBuilds | ForEach-Object {
+            Join-Path $mesaDirectory ("build-dxvk-" + $_.Arch)
+        })
     }
     foreach ($cleanPath in $cleanBuildPaths) {
         if (Test-Path -LiteralPath $cleanPath) {
@@ -630,12 +662,7 @@ if ($BuildDxvk) {
     $makeUmd = Join-Path $dxvkUmd 'Makefile'
     if (-not (Test-Path -LiteralPath $makeUmd)) { throw "DXVK UMD Makefile missing: $makeUmd" }
 
-    $archBuilds = @(
-        @{ Arch = 'arm64'; Prefix = 'aarch64-w64-mingw32'; Name = 'elish_d3d11umd'; Def = 'elish_d3d11umd.def'; ExtraLd = '' },
-        @{ Arch = 'x64'; Prefix = 'x86_64-w64-mingw32'; Name = 'elish_d3d11umd_x64'; Def = 'elish_d3d11umd_x64.def'; ExtraLd = '' },
-        @{ Arch = 'x86'; Prefix = 'i686-w64-mingw32'; Name = 'elish_d3d11umd_x86'; Def = 'elish_d3d11umd_x86.def'; ExtraLd = '-Wl,--kill-at' }
-    )
-    foreach ($item in $archBuilds) {
+    foreach ($item in $selectedDxvkBuilds) {
         $buildDirRelative = "../mesa/build-dxvk-$($item.Arch)"
         $makeArgs = @(
             "-j$Jobs",
@@ -683,21 +710,23 @@ if ($BuildTurnip) {
 }
 
 if ($BuildDxvk) {
-    $dxvkArtifacts = @(
-        @{ Source = (Join-Path $mesaDirectory 'out\arm64\elish_d3d11umd.dll'); Destination = (Join-Path $system32 'elish_d3d11umd.dll') },
-        @{ Source = (Join-Path $mesaDirectory 'out\x64\elish_d3d11umd_x64.dll'); Destination = (Join-Path $system32 'elish_d3d11umd_x64.dll') },
-        @{ Source = (Join-Path $mesaDirectory 'out\x86\elish_d3d11umd_x86.dll'); Destination = (Join-Path $syswow64 'elish_d3d11umd_x86.dll') }
+    $allDxvkArtifacts = @(
+        @{ Arch = 'arm64'; Name = 'elish_d3d11umd.dll'; Source = (Join-Path $mesaDirectory 'out\arm64\elish_d3d11umd.dll'); Destination = (Join-Path $system32 'elish_d3d11umd.dll') },
+        @{ Arch = 'x64'; Name = 'elish_d3d11umd_x64.dll'; Source = (Join-Path $mesaDirectory 'out\x64\elish_d3d11umd_x64.dll'); Destination = (Join-Path $system32 'elish_d3d11umd_x64.dll') },
+        @{ Arch = 'x86'; Name = 'elish_d3d11umd_x86.dll'; Source = (Join-Path $mesaDirectory 'out\x86\elish_d3d11umd_x86.dll'); Destination = (Join-Path $syswow64 'elish_d3d11umd_x86.dll') }
     )
-    foreach ($artifact in $dxvkArtifacts) {
+    $dxvkArtifactsToStage = if ($OnlyDxvkDll -eq 'All') { @($allDxvkArtifacts) } else { @($allDxvkArtifacts | Where-Object { $_.Name -ieq $OnlyDxvkDll }) }
+    foreach ($artifact in $dxvkArtifactsToStage) {
         if (-not (Test-Path -LiteralPath $artifact.Source -PathType Leaf) -or (Get-Item -LiteralPath $artifact.Source).Length -eq 0) { throw "Required DXVK build output missing: $($artifact.Source)" }
         Copy-Item -LiteralPath $artifact.Source -Destination $artifact.Destination -Force
+        Write-Host ("[STAGE] {0} -> {1}" -f $artifact.Name, $artifact.Destination) -ForegroundColor DarkGray
     }
 }
 
 # When only one component is rebuilt, reuse a complete cached build of the other
 # component if its package copy is absent. This avoids unnecessary recompilation
 # and only falls back to a partial package when no complete cache exists.
-if (-not $BuildTurnip) {
+if (-not $BuildTurnip -and $OnlyDxvkDll -eq 'All') {
     $cachedTurnipArtifacts = @(
         @{ Source = (Join-Path $mesaDirectory 'build-turnip-arm64\src\freedreno\vulkan\vulkan_freedreno.dll'); Destination = (Join-Path $system32 'vulkan_freedreno.dll') },
         @{ Source = (Join-Path $mesaDirectory 'build-turnip-x64\src\freedreno\vulkan\vulkan_freedreno.dll'); Destination = (Join-Path $system32 'vulkan_freedreno_x64.dll') },
@@ -740,30 +769,33 @@ if (-not $BuildDxvk) {
 
 # Normalize all packaged ICD manifests every invocation. This prevents stale x86 paths in
 # an x64 manifest from surviving a selective build or a package copied from an older tree.
-$icdManifestSpecs = @(
-    @{ Json = (Join-Path $system32 'freedreno_icd.aarch64.json'); DllDir = $system32; Dll = 'vulkan_freedreno.dll'; Arch = '64' },
-    @{ Json = (Join-Path $system32 'freedreno_icd.x64.json'); DllDir = $system32; Dll = 'vulkan_freedreno_x64.dll'; Arch = '64' },
-    @{ Json = (Join-Path $syswow64 'freedreno_icd.x86.json'); DllDir = $syswow64; Dll = 'vulkan_freedreno_x86.dll'; Arch = '32' }
-)
-foreach ($spec in $icdManifestSpecs) {
-    $dllPath = Join-Path $spec.DllDir $spec.Dll
-    if (Test-Path -LiteralPath $dllPath -PathType Leaf) {
-        $manifest = [ordered]@{
-            file_format_version = '1.0.0'
-            ICD = [ordered]@{
-                library_arch = $spec.Arch
-                library_path = ".\$($spec.Dll)"
-                api_version = '1.3.0'
+if ($OnlyDxvkDll -eq 'All') {
+    $icdManifestSpecs = @(
+        @{ Json = (Join-Path $system32 'freedreno_icd.aarch64.json'); DllDir = $system32; Dll = 'vulkan_freedreno.dll'; Arch = '64' },
+        @{ Json = (Join-Path $system32 'freedreno_icd.x64.json'); DllDir = $system32; Dll = 'vulkan_freedreno_x64.dll'; Arch = '64' },
+        @{ Json = (Join-Path $syswow64 'freedreno_icd.x86.json'); DllDir = $syswow64; Dll = 'vulkan_freedreno_x86.dll'; Arch = '32' }
+    )
+    foreach ($spec in $icdManifestSpecs) {
+        $dllPath = Join-Path $spec.DllDir $spec.Dll
+        if (Test-Path -LiteralPath $dllPath -PathType Leaf) {
+            $manifest = [ordered]@{
+                file_format_version = '1.0.0'
+                ICD = [ordered]@{
+                    library_arch = $spec.Arch
+                    library_path = ".\$($spec.Dll)"
+                    api_version = '1.3.0'
+                }
             }
-        }
-        $jsonText = $manifest | ConvertTo-Json -Depth 4 -Compress
-        [IO.File]::WriteAllText($spec.Json, $jsonText, [Text.UTF8Encoding]::new($false))
-        $parsed = Get-Content -LiteralPath $spec.Json -Raw | ConvertFrom-Json
-        if ($parsed.ICD.library_path -ne ".\$($spec.Dll)" -or $parsed.ICD.library_arch -ne $spec.Arch) {
-            throw "Generated Vulkan ICD manifest has an invalid architecture/library mapping: $($spec.Json)"
+            $jsonText = $manifest | ConvertTo-Json -Depth 4 -Compress
+            [IO.File]::WriteAllText($spec.Json, $jsonText, [Text.UTF8Encoding]::new($false))
+            $parsed = Get-Content -LiteralPath $spec.Json -Raw | ConvertFrom-Json
+            if ($parsed.ICD.library_path -ne ".\$($spec.Dll)" -or $parsed.ICD.library_arch -ne $spec.Arch) {
+                throw "Generated Vulkan ICD manifest has an invalid architecture/library mapping: $($spec.Json)"
+            }
         }
     }
 }
+
 
 # Preserve metadata for a component that was not rebuilt during a selective build.
 $buildInfoDirectory = Join-Path $PSScriptRoot 'out\build-info'
@@ -804,6 +836,7 @@ $buildInfo = @(
     "Turnip last built: $turnipBuildTime",
     "DXVK last built: $dxvkBuildTime",
     "Last invocation components: $($componentSelection -join ', ')",
+    "Last DXVK DLL selection: $OnlyDxvkDll",
     'KMD protocol: 2.0.2 (Elish A650; GMEM/UBWC opt-in)',
     'Target architectures: ARM64, x64, x86',
     "llvm-mingw bin: $llvmBin",
@@ -813,24 +846,43 @@ $buildInfo = @(
 [IO.File]::WriteAllLines($buildInfoPath, $buildInfo, [Text.UTF8Encoding]::new($false))
 Remove-Item -LiteralPath $legacyBuildInfoPath -Force -ErrorAction SilentlyContinue
 
-# Remove obsolete D3D10/Zink package layout so installation cannot pick stale DLLs.
-foreach ($legacy in @('runtime', 'umd', 'vk', 'vk64')) {
-    $legacyPath = Join-Path $OutputDirectory $legacy
-    if (Test-Path -LiteralPath $legacyPath) { Remove-Item -LiteralPath $legacyPath -Recurse -Force }
-}
-foreach ($legacy in @('elishumd.dll', 'elishumd_x64.dll', 'elish_icd.json', 'elish_icd_x64.json')) {
-    Remove-Item -LiteralPath (Join-Path $OutputDirectory $legacy) -Force -ErrorAction SilentlyContinue
+# Remove obsolete D3D10/Zink package layout only during a full/component package build.
+# A single-DLL refresh must not clean or rewrite unrelated package files.
+if ($OnlyDxvkDll -eq 'All') {
+    # Remove obsolete D3D10/Zink package layout so installation cannot pick stale DLLs.
+    foreach ($legacy in @('runtime', 'umd', 'vk', 'vk64')) {
+        $legacyPath = Join-Path $OutputDirectory $legacy
+        if (Test-Path -LiteralPath $legacyPath) { Remove-Item -LiteralPath $legacyPath -Recurse -Force }
+    }
+    foreach ($legacy in @('elishumd.dll', 'elishumd_x64.dll', 'elish_icd.json', 'elish_icd_x64.json')) {
+        Remove-Item -LiteralPath (Join-Path $OutputDirectory $legacy) -Force -ErrorAction SilentlyContinue
+    }
 }
 
 $requiredOutputs = @()
-if ($BuildDxvk) { $requiredOutputs += $dxvkPayload }
+if ($BuildDxvk) {
+    if ($OnlyDxvkDll -eq 'All') { $requiredOutputs += $dxvkPayload }
+    else {
+        $targetRelative = switch -CaseSensitive ($OnlyDxvkDll) {
+            'elish_d3d11umd.dll' { 'system32\elish_d3d11umd.dll' }
+            'elish_d3d11umd_x64.dll' { 'system32\elish_d3d11umd_x64.dll' }
+            'elish_d3d11umd_x86.dll' { 'syswow64\elish_d3d11umd_x86.dll' }
+        }
+        $requiredOutputs += $targetRelative
+    }
+}
 if ($BuildTurnip) { $requiredOutputs += $turnipPayload }
 foreach ($relative in $requiredOutputs) {
     $full = Join-Path $OutputDirectory $relative
     if (-not (Test-Path -LiteralPath $full -PathType Leaf) -or (Get-Item -LiteralPath $full).Length -eq 0) { throw "GPU package output missing/empty: $full" }
 }
 
-Write-Host ("GPU component build completed: {0} (Windows native; WSL not used)." -f ($componentSelection -join ', ')) -ForegroundColor Green
+if ($OnlyDxvkDll -ne 'All') {
+    Write-Host ("Single-DLL build completed: {0}. Other DXVK DLLs, Turnip ICDs and KMD package files were reused unchanged." -f $OnlyDxvkDll) -ForegroundColor Green
+}
+else {
+    Write-Host ("GPU component build completed: {0} (Windows native; WSL not used)." -f ($componentSelection -join ', ')) -ForegroundColor Green
+}
 Get-ChildItem -Path $system32, $syswow64 -File | Sort-Object FullName | ForEach-Object {
     '{0,-36} {1,12} bytes  SHA256={2}' -f $_.Name, $_.Length, (Get-FileHash $_.FullName -Algorithm SHA256).Hash
 }

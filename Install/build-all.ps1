@@ -5,7 +5,9 @@
     [ValidateSet('All', 'Turnip', 'DXVK')]
     [string[]]$MesaComponents = @('All'),
     [switch]$ForceMesaSource,
-    [string]$LlvmBin = ''
+    [string]$LlvmBin = '',
+    [ValidateSet('All', 'elish_d3d11umd.dll', 'elish_d3d11umd_x64.dll', 'elish_d3d11umd_x86.dll')]
+    [string]$OnlyDxvkDll = 'All'
 )
 
 $ErrorActionPreference = "Stop"
@@ -15,6 +17,77 @@ if ($ForceMesaSource -and $mesaComponentSelection -notcontains 'All' -and $mesaC
     throw '-ForceMesaSource resets the Mesa Turnip source tree; include Turnip or use the default -MesaComponents All.'
 }
 $RepoRoot = Split-Path -Parent $PSScriptRoot
+
+if ($OnlyDxvkDll -ne 'All') {
+    if (-not $BuildMesa) { throw '-OnlyDxvkDll requires -BuildMesa.' }
+    if ($mesaComponentSelection.Count -ne 1 -or $mesaComponentSelection[0] -ne 'DXVK') {
+        throw '-OnlyDxvkDll requires -MesaComponents DXVK. Turnip must remain untouched.'
+    }
+    if ($ForceMesaSource) { throw '-OnlyDxvkDll cannot be combined with -ForceMesaSource.' }
+    if ($Only.Count -gt 0 -and -not (@($Only | Where-Object { $_ -like '16_elish-rgpu' -or $_ -like 'elish-rgpu' }).Count -gt 0)) {
+        throw '-OnlyDxvkDll can only target 16_elish-rgpu.'
+    }
+
+    $gpuSource = Join-Path $RepoRoot 'Sources\elish-rgpu'
+    $gpuPackage = Join-Path $RepoRoot 'Platform\Drivers\16_elish-rgpu'
+    $mesaBuildScript = Join-Path $gpuSource 'build-mesa.ps1'
+    if (-not (Test-Path -LiteralPath $mesaBuildScript -PathType Leaf)) { throw "GPU build script not found: $mesaBuildScript" }
+    New-Item -ItemType Directory -Path $gpuPackage -Force | Out-Null
+    $singleDllBuildParams = @{
+        OutputDirectory = $gpuPackage
+        Components = [string[]]@('DXVK')
+        OnlyDxvkDll = $OnlyDxvkDll
+        CleanBuildDirectories = $true
+    }
+    if (-not [string]::IsNullOrWhiteSpace($LlvmBin)) { $singleDllBuildParams['LlvmBin'] = $LlvmBin }
+    $targetRelative = switch ($OnlyDxvkDll) {
+        'elish_d3d11umd.dll' { 'system32\elish_d3d11umd.dll' }
+        'elish_d3d11umd_x64.dll' { 'system32\elish_d3d11umd_x64.dll' }
+        'elish_d3d11umd_x86.dll' { 'syswow64\elish_d3d11umd_x86.dll' }
+    }
+    $targetPath = Join-Path $gpuPackage $targetRelative
+    $gpuPackageRoot = [IO.Path]::GetFullPath($gpuPackage).TrimEnd([char[]]@('\', '/'))
+
+    # Snapshot every packaged file except the selected target and non-driver build metadata.
+    # The selected mode is intended to mutate exactly one packaged DLL and nothing else.
+    $protectedBefore = @{}
+    if (Test-Path -LiteralPath $gpuPackage -PathType Container) {
+        foreach ($file in (Get-ChildItem -LiteralPath $gpuPackage -File -Recurse -Force)) {
+            $relative = $file.FullName.Substring($gpuPackageRoot.Length).TrimStart([char[]]@('\', '/'))
+            if ($relative -ieq $targetRelative -or $relative -ieq 'GPU_BUILD_INFO.txt') { continue }
+            $protectedBefore[$relative] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+        }
+    }
+
+    Write-Host "=== UMD-only build: $OnlyDxvkDll ===" -ForegroundColor Cyan
+    Write-Host 'KMD build/signing, INF/CAT generation and Turnip rebuild are explicitly skipped.' -ForegroundColor Yellow
+    Write-Host "Only package output allowed to change: $targetRelative" -ForegroundColor DarkCyan
+    & $mesaBuildScript @singleDllBuildParams
+    if (-not $?) { throw "Single DXVK DLL build failed: $OnlyDxvkDll" }
+
+    if (-not (Test-Path -LiteralPath $targetPath -PathType Leaf) -or (Get-Item -LiteralPath $targetPath).Length -eq 0) {
+        throw "Single DXVK DLL output is missing or empty: $targetPath"
+    }
+
+    $protectedAfter = @{}
+    foreach ($file in (Get-ChildItem -LiteralPath $gpuPackage -File -Recurse -Force)) {
+        $relative = $file.FullName.Substring($gpuPackageRoot.Length).TrimStart([char[]]@('\', '/'))
+        if ($relative -ieq $targetRelative -or $relative -ieq 'GPU_BUILD_INFO.txt') { continue }
+        $protectedAfter[$relative] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+    }
+    foreach ($relative in $protectedBefore.Keys) {
+        if (-not $protectedAfter.ContainsKey($relative)) { throw "UMD-only build unexpectedly removed another package file: $relative" }
+        if ($protectedAfter[$relative] -ne $protectedBefore[$relative]) { throw "UMD-only build unexpectedly modified another package file: $relative" }
+    }
+    foreach ($relative in $protectedAfter.Keys) {
+        if (-not $protectedBefore.ContainsKey($relative)) { throw "UMD-only build unexpectedly added another package file: $relative" }
+    }
+
+    Write-Host ("[OK] {0} {1} bytes SHA256={2}" -f $targetPath, (Get-Item $targetPath).Length, (Get-FileHash $targetPath -Algorithm SHA256).Hash) -ForegroundColor Green
+    Write-Host ("[REUSE] Verified {0} other package files remain byte-for-byte unchanged." -f $protectedAfter.Count) -ForegroundColor Green
+    Write-Host 'KMD/SYS/INF/CAT were NOT rebuilt or modified. Install only this UMD with: .\Install\install-all.ps1 -OnlyD3D11Umd' -ForegroundColor Yellow
+    return
+}
 
 # DriverVer uses Beijing local time. Its time is split across valid INF version fields:
 # yy.MMdd.HHmm.ss (each version component must be less than 65535).

@@ -127,6 +127,12 @@ pip install --upgrade meson ninja mako pyyaml packaging ply
 # 只重建 Mesa Turnip Vulkan ICD（三架构），保留现有 DXVK DLL
 .\Install\build-all.ps1 -Only elish-rgpu -BuildMesa -MesaComponents Turnip
 
+# 只编译 ARM64 elish_d3d11umd.dll；不编译 KMD，不签名/生成 INF/CAT，不重建 Turnip/x64/x86
+.\Install\build-all.ps1 -Only elish-rgpu -BuildMesa -MesaComponents DXVK -OnlyDxvkDll elish_d3d11umd.dll
+
+# 只安装此 ARM64 UMD 到 %SystemRoot%\System32；不触碰 KMD、INF、CAT、Turnip 或其他架构 DLL
+.\Install\install-all.ps1 -OnlyD3D11Umd
+
 # 完成构建/签名后，在平板管理员 PowerShell 安装
 .\Install\install-all.ps1
 ```

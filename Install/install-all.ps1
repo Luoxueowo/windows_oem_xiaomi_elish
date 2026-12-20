@@ -4,10 +4,78 @@
     [switch]$NoRebootPrompt,
     [int]$AutoRebootSeconds = 0,
     [switch]$LiveInstall,
-    [switch]$SkipKona
+    [switch]$SkipKona,
+    [switch]$OnlyD3D11Umd
 )
 
+
+# Always relaunch this installer with a high-integrity token before touching
+# DriverStore, System32, BCD, certificates or HKLM. An account named
+# "Administrator" is not necessarily running an elevated PowerShell token.
+function ConvertTo-PsSingleQuotedLiteral {
+    param([Parameter(Mandatory = $true)][string]$Value)
+    return "'" + $Value.Replace("'", "''") + "'"
+}
+
+function Test-ElishProcessElevated {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+if (-not (Test-ElishProcessElevated)) {
+    if ($env:ELISH_INSTALL_ELEVATION_RELAUNCHED -eq '1') {
+        throw 'The elevated child process still does not have an Administrator token. Check UAC policy and launch Windows PowerShell as Administrator.'
+    }
+    $scriptFull = [IO.Path]::GetFullPath($PSCommandPath)
+    $rootFull = [IO.Path]::GetFullPath($RootPath)
+    $workingFull = [IO.Path]::GetFullPath((Get-Location).Path)
+
+    $invoke = '& ' + (ConvertTo-PsSingleQuotedLiteral $scriptFull) + ' -RootPath ' + (ConvertTo-PsSingleQuotedLiteral $rootFull)
+    if ($StageOnly) { $invoke += ' -StageOnly' }
+    if ($NoRebootPrompt) { $invoke += ' -NoRebootPrompt' }
+    if ($AutoRebootSeconds -ne 0) { $invoke += ' -AutoRebootSeconds ' + $AutoRebootSeconds }
+    if ($LiveInstall) { $invoke += ' -LiveInstall' }
+    if ($SkipKona) { $invoke += ' -SkipKona' }
+    if ($OnlyD3D11Umd) { $invoke += ' -OnlyD3D11Umd' }
+
+    $childScript = @"
+`$ErrorActionPreference = 'Stop'
+`$env:ELISH_INSTALL_ELEVATION_RELAUNCHED = '1'
+Set-Location -LiteralPath $(ConvertTo-PsSingleQuotedLiteral $workingFull)
+try {
+    $invoke
+    exit 0
+}
+catch {
+    Write-Host ('ELISH INSTALL FAILED: ' + `$_.Exception.Message) -ForegroundColor Red
+    exit 1
+}
+"@
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childScript))
+    $windowsPowerShell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    if (-not (Test-Path -LiteralPath $windowsPowerShell -PathType Leaf)) {
+        throw "Windows PowerShell 5.1 executable was not found: $windowsPowerShell"
+    }
+
+    Write-Host '当前 PowerShell 不是提升权限的管理员进程，正在请求 UAC 提权。' -ForegroundColor Yellow
+    Write-Host '请在 UAC 对话框中选择“是”；安装操作将在提升权限的新窗口中继续。' -ForegroundColor Yellow
+    try {
+        $elevatedProcess = Start-Process -FilePath $windowsPowerShell `
+            -ArgumentList "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded" `
+            -Verb RunAs -WorkingDirectory $workingFull -Wait -PassThru -ErrorAction Stop
+    }
+    catch {
+        throw "无法获得管理员提升权限（可能取消了 UAC）：$($_.Exception.Message)"
+    }
+    if ($elevatedProcess.ExitCode -ne 0) {
+        throw "提升权限的安装进程返回失败代码 $($elevatedProcess.ExitCode)。请查看新窗口中的具体错误。"
+    }
+    return
+}
+
 $ErrorActionPreference = "Continue"
+
 $KonaDir = Join-Path $RootPath "Platform\Kona"
 $DrvDir  = Join-Path $RootPath "Platform\Drivers"
 $FwDir   = Join-Path $RootPath "Platform\Extensions\Firmware\System32_drivers"
@@ -15,6 +83,138 @@ $ScrDir  = Join-Path $RootPath "Platform\Extensions\Scripts"
 
 $script:RebootRequired = $false
 $script:RebootDrivers  = New-Object System.Collections.Generic.List[string]
+
+function Install-AtomicD3D11UmdFile {
+    param(
+        [Parameter(Mandatory = $true)][string]$SourcePath,
+        [Parameter(Mandatory = $true)][string]$DestinationPath
+    )
+
+    if (-not (Test-Path -LiteralPath $SourcePath -PathType Leaf)) {
+        throw "Native ARM64 DXVK UMD source is missing: $SourcePath"
+    }
+    if ((Get-Item -LiteralPath $SourcePath).Length -le 0) {
+        throw "Native ARM64 DXVK UMD source is empty: $SourcePath"
+    }
+    $sourceHash = (Get-FileHash -LiteralPath $SourcePath -Algorithm SHA256).Hash
+    $destinationDirectory = Split-Path -Parent $DestinationPath
+    New-Item -ItemType Directory -Path $destinationDirectory -Force | Out-Null
+
+    if (Test-Path -LiteralPath $DestinationPath -PathType Leaf) {
+        $currentHash = (Get-FileHash -LiteralPath $DestinationPath -Algorithm SHA256).Hash
+        if ($currentHash -eq $sourceHash) {
+            Write-Host "  -> [无需替换] elish_d3d11umd.dll 已是目标版本 (SHA256=$($sourceHash.Substring(0,12)))" -ForegroundColor Green
+            return [pscustomobject]@{ RebootRequired = $false; AlreadyCurrent = $true; BackupPath = $null; Hash = $sourceHash }
+        }
+    }
+
+    if (-not ('ElishAtomicUmdNative' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ElishAtomicUmdNative {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool MoveFileEx(string existingFileName, string newFileName, uint flags);
+}
+'@ -ErrorAction Stop
+    }
+
+    $leaf = [IO.Path]::GetFileName($DestinationPath)
+    $token = [Guid]::NewGuid().ToString('N')
+    $stagedPath = Join-Path $destinationDirectory ('.' + $leaf + '.stage.' + $token)
+    $backupPath = Join-Path $destinationDirectory ('.' + $leaf + '.backup.' + (Get-Date -Format 'yyyyMMdd_HHmmss_fff') + '.' + $token.Substring(0,8))
+    $pendingReboot = $false
+
+    try {
+        # Stage on the same volume/directory so ReplaceFile/MoveFile is atomic.
+        try {
+            [IO.File]::Copy($SourcePath, $stagedPath, $false)
+        }
+        catch {
+            throw "Cannot stage elish_d3d11umd.dll in '$destinationDirectory'. The installer must be elevated; Win32/HResult=$('{0:X8}' -f $_.Exception.HResult): $($_.Exception.Message)"
+        }
+        $stagedHash = (Get-FileHash -LiteralPath $stagedPath -Algorithm SHA256).Hash
+        if ($stagedHash -ne $sourceHash) { throw "Staged UMD hash mismatch: expected $sourceHash, got $stagedHash" }
+
+        if (Test-Path -LiteralPath $DestinationPath -PathType Leaf) {
+            try {
+                [IO.File]::Replace($stagedPath, $DestinationPath, $backupPath, $true)
+                $installedHash = (Get-FileHash -LiteralPath $DestinationPath -Algorithm SHA256).Hash
+                if ($installedHash -ne $sourceHash) {
+                    throw "Atomic replacement completed but destination hash mismatch: $installedHash"
+                }
+                $script:RebootRequired = $true
+                $script:RebootDrivers.Add('elish_d3d11umd.dll')
+                Write-Host "  -> [原子替换成功] 文件已更新；为确保 DWM/驱动宿主重新加载新 UMD，请重启 Windows。旧文件备份：$backupPath" -ForegroundColor Green
+                return [pscustomobject]@{ RebootRequired = $true; DeferredReboot = $false; AlreadyCurrent = $false; BackupPath = $backupPath; Hash = $sourceHash }
+            }
+            catch {
+                $replaceError = $_
+                $nativeCode = [int]($replaceError.Exception.HResult -band 0xFFFF)
+                if ($nativeCode -notin @(32, 33, 1175, 1176, 1177)) {
+                    throw "Atomic replacement failed (Win32=$nativeCode): $($replaceError.Exception.Message)"
+                }
+                Write-Warning "elish_d3d11umd.dll 正被系统/进程占用 (Win32=$nativeCode)，将安排重启时替换。"
+                try {
+                    [IO.File]::Copy($DestinationPath, $backupPath, $false)
+                    $backupHash = (Get-FileHash -LiteralPath $backupPath -Algorithm SHA256).Hash
+                    if ($backupHash -ne $currentHash) {
+                        Remove-Item -LiteralPath $backupPath -Force -ErrorAction SilentlyContinue
+                        Write-Warning '旧版 UMD 备份校验失败；继续安排替换，但未保留可用备份。'
+                    }
+                }
+                catch {
+                    Write-Warning "无法复制旧版 UMD 备份：$($_.Exception.Message)"
+                }
+            }
+
+            # MOVEFILE_REPLACE_EXISTING | MOVEFILE_DELAY_UNTIL_REBOOT.
+            # The staged file is adjacent to the destination and remains available until reboot.
+            $scheduled = [ElishAtomicUmdNative]::MoveFileEx($stagedPath, $DestinationPath, [uint32]0x5)
+            if (-not $scheduled) {
+                $code = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+                throw ([ComponentModel.Win32Exception]::new($code, "MoveFileEx failed scheduling UMD replacement"))
+            }
+            $pendingReboot = $true
+            $script:RebootRequired = $true
+            $script:RebootDrivers.Add('elish_d3d11umd.dll')
+            Write-Warning "已安排重启时原子替换 elish_d3d11umd.dll；请重启 Windows 后生效。临时文件：$stagedPath"
+            return [pscustomobject]@{ RebootRequired = $true; DeferredReboot = $true; AlreadyCurrent = $false; BackupPath = $backupPath; Hash = $sourceHash }
+        }
+        else {
+            [IO.File]::Move($stagedPath, $DestinationPath)
+            $installedHash = (Get-FileHash -LiteralPath $DestinationPath -Algorithm SHA256).Hash
+            if ($installedHash -ne $sourceHash) { throw "New UMD destination hash mismatch: $installedHash" }
+            $script:RebootRequired = $true
+            $script:RebootDrivers.Add('elish_d3d11umd.dll')
+            Write-Host '  -> [原子安装成功] elish_d3d11umd.dll 已安装；请重启 Windows 后使用新版本。' -ForegroundColor Green
+            return [pscustomobject]@{ RebootRequired = $true; DeferredReboot = $false; AlreadyCurrent = $false; BackupPath = $null; Hash = $sourceHash }
+        }
+    }
+    finally {
+        if (-not $pendingReboot -and (Test-Path -LiteralPath $stagedPath -PathType Leaf)) {
+            Remove-Item -LiteralPath $stagedPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+if ($OnlyD3D11Umd) {
+    $ErrorActionPreference = 'Stop'
+    $nativeUmdSource = Join-Path $DrvDir '16_elish-rgpu\system32\elish_d3d11umd.dll'
+    $nativeUmdDestination = Join-Path $env:SystemRoot 'System32\elish_d3d11umd.dll'
+    $installResult = Install-AtomicD3D11UmdFile -SourcePath $nativeUmdSource -DestinationPath $nativeUmdDestination
+    if ($installResult.RebootRequired -and $installResult.DeferredReboot) {
+        Write-Host '本次仅更新 ARM64 D3D11 UMD；目标 DLL 被占用，已安排在下次启动时替换。请重启 Windows 生效。未触碰 KMD、Turnip ICD 或其他 DLL。' -ForegroundColor Yellow
+    }
+    elseif ($installResult.RebootRequired) {
+        Write-Host '本次仅更新 ARM64 D3D11 UMD；文件已原子替换。请重启 Windows，使 DWM/驱动宿主重新加载新 DLL。未触碰 KMD、Turnip ICD 或其他 DLL。' -ForegroundColor Yellow
+    }
+    else {
+        Write-Host '目标 ARM64 D3D11 UMD 已是当前版本；没有文件需要替换，也没有触碰 KMD。' -ForegroundColor Green
+    }
+    return
+}
 
 function Install-InfPackage {
     param(
@@ -399,8 +599,11 @@ if ((Test-Path $rgpuDir) -and (Test-Path (Join-Path $rgpuDir "elishrgpu.inf"))) 
     }
 
     if ($rgpuInstallExit -in @(0, 259, 3010, 1641)) {
-        Copy-LockedSafe $system32Src "C:\Windows\System32"
+        # The native ARM64 D3D11 UMD is replaced via ReplaceFile (atomic) or a checked
+        # MoveFileEx reboot operation. Do not let the generic copy helper rename it to .new.
+        Copy-LockedSafe $system32Src "C:\Windows\System32" @('elish_d3d11umd.dll')
         Copy-LockedSafe $syswow64Src "C:\Windows\SysWOW64"
+        $nativeUmdResult = Install-AtomicD3D11UmdFile -SourcePath (Join-Path $system32Src 'elish_d3d11umd.dll') -DestinationPath (Join-Path $env:SystemRoot 'System32\elish_d3d11umd.dll')
 
         # Register D3D11 UMD names for native ARM64, x64 emulation and x86 WOW.
         $adapterClass = "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
@@ -410,9 +613,15 @@ if ((Test-Path $rgpuDir) -and (Test-Path (Join-Path $rgpuDir "elishrgpu.inf"))) 
                 $nativeUmd = @("elish_d3d11umd.dll", "elish_d3d11umd.dll", "elish_d3d11umd.dll", "elish_d3d11umd.dll")
                 $x64Umd = @("elish_d3d11umd_x64.dll", "elish_d3d11umd_x64.dll", "elish_d3d11umd_x64.dll", "elish_d3d11umd_x64.dll")
                 $x86Umd = @("elish_d3d11umd_x86.dll", "elish_d3d11umd_x86.dll", "elish_d3d11umd_x86.dll", "elish_d3d11umd_x86.dll")
-                Set-ItemProperty -Path $_.PSPath -Name "UserModeDriverName" -Value $nativeUmd -Type MultiString
-                Set-ItemProperty -Path $_.PSPath -Name "UserModeDriverNameX64" -Value $x64Umd -Type MultiString
-                Set-ItemProperty -Path $_.PSPath -Name "UserModeDriverNameWow" -Value $x86Umd -Type MultiString
+                $adapterRegPath = $_.PSPath
+                try {
+                    Set-ItemProperty -Path $adapterRegPath -Name "UserModeDriverName" -Value $nativeUmd -Type MultiString -ErrorAction Stop
+                    Set-ItemProperty -Path $adapterRegPath -Name "UserModeDriverNameX64" -Value $x64Umd -Type MultiString -ErrorAction Stop
+                    Set-ItemProperty -Path $adapterRegPath -Name "UserModeDriverNameWow" -Value $x86Umd -Type MultiString -ErrorAction Stop
+                }
+                catch {
+                    throw "Cannot register Elish D3D11 UMD names in adapter class registry key '$adapterRegPath'. Verify elevation and registry ACL: $($_.Exception.Message)"
+                }
                 # The previous D3D10/Zink path is no longer registered; no OpenGL UMD is shipped.
                 foreach ($legacyName in @("OpenGLDriverName", "OpenGLDriverNameWoW", "OpenGLFlags", "OpenGLFlagsWoW", "OpenGLVersion", "OpenGLVersionWoW")) {
                     Remove-ItemProperty -Path $_.PSPath -Name $legacyName -ErrorAction SilentlyContinue
@@ -424,8 +633,8 @@ if ((Test-Path $rgpuDir) -and (Test-Path (Join-Path $rgpuDir "elishrgpu.inf"))) 
         # x86 in WOW6432Node. library_path is relative to each manifest directory.
         $vk64Drivers = "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers"
         $vk32Drivers = "HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers"
-        New-Item -Path $vk64Drivers -Force | Out-Null
-        New-Item -Path $vk32Drivers -Force | Out-Null
+        New-Item -Path $vk64Drivers -Force -ErrorAction Stop | Out-Null
+        New-Item -Path $vk32Drivers -Force -ErrorAction Stop | Out-Null
 
         # Remove only the exact legacy Vulkan manifest value names from the retired D3D10/Zink package.
         # Old files may remain on disk temporarily, but the new loader must not enumerate old ICDs.
@@ -437,9 +646,9 @@ if ((Test-Path $rgpuDir) -and (Test-Path (Join-Path $rgpuDir "elishrgpu.inf"))) 
             Remove-ItemProperty -Path $vk64Drivers -Name $legacyManifest -ErrorAction SilentlyContinue
             Remove-ItemProperty -Path $vk32Drivers -Name $legacyManifest -ErrorAction SilentlyContinue
         }
-        New-ItemProperty -Path $vk64Drivers -Name "C:\Windows\System32\freedreno_icd.aarch64.json" -Value 0 -PropertyType DWord -Force | Out-Null
-        New-ItemProperty -Path $vk64Drivers -Name "C:\Windows\System32\freedreno_icd.x64.json" -Value 0 -PropertyType DWord -Force | Out-Null
-        New-ItemProperty -Path $vk32Drivers -Name "C:\Windows\SysWOW64\freedreno_icd.x86.json" -Value 0 -PropertyType DWord -Force | Out-Null
+        New-ItemProperty -Path $vk64Drivers -Name "C:\Windows\System32\freedreno_icd.aarch64.json" -Value 0 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
+        New-ItemProperty -Path $vk64Drivers -Name "C:\Windows\System32\freedreno_icd.x64.json" -Value 0 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
+        New-ItemProperty -Path $vk32Drivers -Name "C:\Windows\SysWOW64\freedreno_icd.x86.json" -Value 0 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
 
         Write-Host "  -> DXVK D3D11 UMD + Turnip Vulkan ICD installed (ARM64/x64/x86)." -ForegroundColor Green
     } else {
@@ -482,7 +691,7 @@ if ((Test-Path $rgpuDir) -and (Test-Path (Join-Path $rgpuDir "elishrgpu.inf"))) 
 
     $rgpuParams = "HKLM:\SYSTEM\CurrentControlSet\Services\elishrgpu\Parameters"
     if (-not (Test-Path $rgpuParams)) { New-Item -Path $rgpuParams -Force | Out-Null }
-    New-ItemProperty -Path $rgpuParams -Name "UmdAllow" -Value "dwm.exe;dxgiadaptercache.exe;SystemSettings.exe;Taskmgr.exe" -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path $rgpuParams -Name "UmdAllow" -Value "dwm.exe;dxgiadaptercache.exe;SystemSettings.exe;Taskmgr.exe" -PropertyType String -Force -ErrorAction Stop | Out-Null
     if (-not (Get-ItemProperty -Path $rgpuParams -Name "DisplayEnable" -ErrorAction SilentlyContinue)) {
         New-ItemProperty -Path $rgpuParams -Name "DisplayEnable" -Value 0 -PropertyType DWord -Force | Out-Null
     }

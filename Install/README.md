@@ -25,6 +25,14 @@ cd D:\windows_oem_xiaomi_elish\Install
 
 > 单独构建 PEP：`-Only elish-pep`。重编全部 DXVK/Turnip 用户态（复用已有源码和构建缓存）：`-Only 16_elish-rgpu -BuildMesa`。只重编 DXVK：追加 `-MesaComponents DXVK`；只重编 Turnip：追加 `-MesaComponents Turnip`。首次分别单独构建时，即使另一组件尚无产物，也会生成部分构建并延后签名/CAT；再构建另一组件即可完成完整驱动包。只有确实需要重置 Mesa 源码树时才加 `-ForceMesaSource`。若只改 KMD、且用户态 payload 已存在，可运行 `-Only 16_elish-rgpu`。详见 [rgpu 构建说明](../Sources/elish-rgpu/README.md)。
 
+```powershell
+# 只编译 ARM64 elish_d3d11umd.dll；不编译 KMD，不签名/生成 INF/CAT，不重建 Turnip/x64/x86
+.\Install\build-all.ps1 -Only elish-rgpu -BuildMesa -MesaComponents DXVK -OnlyDxvkDll elish_d3d11umd.dll
+
+# 只安装此 ARM64 UMD 到 %SystemRoot%\System32；不触碰 KMD、INF、CAT、Turnip 或其他架构 DLL
+.\Install\install-all.ps1 -OnlyD3D11Umd
+```
+
 ### 编译脚本与工具目录
 
 | 脚本 | 工具查找方式 | 需要按本机环境检查/修改的位置 |
