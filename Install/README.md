@@ -78,6 +78,7 @@ ZIP 仅含 `Platform\Drivers\`（01–16 号设备驱动及公开证书）和 `I
 * 推荐使用无内置驱动版本[WinPE](https://drive.google.com/drive/folders/1-k4LwTuVw48e3Es_CIKPNf68CA9HXYRb)
 * 可在这里下载[Windows 11 arm64](https://arkt-7.github.io/woawin/)安装镜像
 * 刷入最新版本UEFI [Mu-elish.img](https://github.com/lgs3137/windows_oem_xiaomi_elish/releases)引导
+* (可选)无需切换卡槽同时实现Android和UEFI引导可参考[kShimC4elish](https://github.com/lgs3137/kShimC4elish)
 
 ## Ubuntu（推荐）可刷入[Ubuntu CLI系统](https://github.com/lgs3137/xiaomi-elish-linux/releases)内置安装系统镜像工具包
 * 确认你的`esp`分区挂载在`/boot`目录下，且剩余空间足够
