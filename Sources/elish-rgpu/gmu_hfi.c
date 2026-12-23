@@ -267,9 +267,20 @@ static BOOLEAN HfiSend(HFI_STATE *hfi, ULONG id, ULONG *message, ULONG dwords,
 
 // The operating points the GMU may pick from, and the RPMh voltage level each needs.
 // From Linux sm8250.dtsi gpu_opp_table and gmu_opp_table, with the levels from
-// include/dt-bindings/power/qcom-rpmpd.h.  Only the points every speed bin supports
-// (opp-supported-hw 0xf) are listed: this tablet's bin is unknown, and 587 and 670 MHz
-// are not offered on all of them.  Ascending, as Linux builds the table.
+// include/dt-bindings/power/qcom-rpmpd.h.  Ascending, as Linux builds the table.
+//
+// f670 (2026-12-21): the table now follows this tablet's own device tree
+// (Mu-Silicium/Resources/DTBs/elish.dtb, node gpu@3d00000/opp-table), which lists seven
+// GPU OPPs.  The last two sit above the 525 MHz we used to hard-vote:
+//
+//   opp-hz 525000000  opp-level 224  opp-supported-hw 0xf   <- every speed bin
+//   opp-hz 587000000  opp-level 256  opp-supported-hw 0xb   <- three of the four bins
+//   opp-hz 670000000  opp-level 320  opp-supported-hw 0xa   <- two of the four bins
+//
+// 587/670 are the SD870 (SM8250-AC) high bins, so they are offered to the GMU now, but the
+// level actually used is picked at runtime (registry GpuPerfKhz) and falls back to the
+// next lower one if the GMU refuses the vote.  The ARC voltage levels 256 and 320 are in
+// g_gfxLevels below, and the cmd-db dump of this tablet offers both.
 typedef struct _GMU_OPP {
     ULONG FreqKhz;
     ULONG Level;
@@ -286,9 +297,34 @@ static const GMU_OPP g_gpuOpps[] = {
     { 441600, 144 },        // SVS_L0
     { 490000, 192 },        // SVS_L1
     { 525000, 224 },        // SVS_L2
+    { 587000, 256 },        // SVS_L3
+    { 670000, 320 },        // SVX
 };
-#define ELISH_GPU_PERF_INDEX 5u   // f525: index into g_gpuOpps for the GX_BW_PERF_VOTE
+#define ELISH_GPU_PERF_INDEX 5u   // 525 MHz: the highest level every speed bin supports
 C_ASSERT(ELISH_GPU_PERF_INDEX < RTL_NUMBER_OF(g_gpuOpps));
+
+// f670: the level that was actually voted, and the frequency it stands for.  The KMD
+// reads the frequency back out of the measured core clock (perf: gpu clock khz).
+static ULONG g_gpuPerfIndex = ELISH_GPU_PERF_INDEX;
+static ULONG g_gpuPerfRequestKhz = 525000u;
+
+// f670: the frequency the caller asked for (registry GpuPerfKhz).  0 means "the level
+// that is known good on every speed bin" (525 MHz).
+VOID GmuHfiSetPerfRequestKhz(ULONG khz)
+{
+    g_gpuPerfRequestKhz = khz;
+}
+
+// f670: the level that was accepted, and the frequency it stands for.
+ULONG GmuHfiGetPerfKhz(VOID)
+{
+    return g_gpuOpps[g_gpuPerfIndex].FreqKhz;
+}
+
+ULONG GmuHfiGetPerfIndex(VOID)
+{
+    return g_gpuPerfIndex;
+}
 static const GMU_OPP g_gmuOpps[] = {
     { 0, 0 },               // off
     { 200000, 48 },         // MIN_SVS
@@ -509,13 +545,45 @@ BOOLEAN GmuHfiStepMessage(GMU_CONTEXT *gmu, ULONG step)
         // perf table index, bw 0.  Index 1 = 305 MHz, the lowest real level.
         // f525 (2026-12-08): index 5 = 525 MHz SVS_L2, the highest level every speed bin
         // supports (g_gpuOpps).  The desktop ran at 305 MHz since v0.33.
-        vote[1] = 1;
-        vote[2] = ELISH_GPU_PERF_INDEX;
-        gmu->Log(gmu->LogContext, "hfi gpu perf index", ELISH_GPU_PERF_INDEX);
-        gmu->Log(gmu->LogContext, "  khz", g_gpuOpps[ELISH_GPU_PERF_INDEX].FreqKhz);
-        vote[3] = (g_HfiDdrLevel == 1u) ? 1u : 0u;     // Q1b: bw table index
-        gmu->Log(gmu->LogContext, "hfi bw index", vote[3]);
-        return HfiSend(&g_hfi, 30, vote, 4, NULL, 0);
+        // f670 (2026-12-21): the level comes from the registry (GpuPerfKhz) and the vote
+        // is retried one level down when the GMU refuses it, so a tablet whose speed bin
+        // does not offer 587/670 MHz still comes up.  The accepted level is remembered for
+        // GmuHfiGetCurrentFreqKhz().
+        {
+            ULONG want = g_gpuPerfRequestKhz;
+            ULONG idx = 0, i;
+            BOOLEAN ok = FALSE;
+
+            for (i = 1; i < RTL_NUMBER_OF(g_gpuOpps); i++) {
+                if (g_gpuOpps[i].FreqKhz == want) {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx == 0u) {
+                gmu->Log(gmu->LogContext, "hfi gpu perf khz not in the opp table", want);
+                idx = ELISH_GPU_PERF_INDEX;
+            }
+            for (; idx >= ELISH_GPU_PERF_INDEX; idx--) {
+                vote[1] = 1;
+                vote[2] = idx;
+                vote[3] = (g_HfiDdrLevel == 1u) ? 1u : 0u;     // Q1b: bw table index
+                gmu->Log(gmu->LogContext, "hfi gpu perf index", idx);
+                gmu->Log(gmu->LogContext, "  khz", g_gpuOpps[idx].FreqKhz);
+                gmu->Log(gmu->LogContext, "hfi bw index", vote[3]);
+                if (HfiSend(&g_hfi, 30, vote, 4, NULL, 0)) {
+                    g_gpuPerfIndex = idx;
+                    ok = TRUE;
+                    break;
+                }
+                gmu->Log(gmu->LogContext, "hfi gpu perf vote refused, trying a lower level", idx);
+            }
+            if (!ok) {
+                gmu->Log(gmu->LogContext, "hfi gpu perf vote failed at every level", 0);
+                return FALSE;
+            }
+            return TRUE;
+        }
     default:
         return FALSE;
     }

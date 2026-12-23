@@ -184,21 +184,46 @@ static inline A650D11Resource *cast_res(D3D10DDI_HRESOURCE h) {
  * ========================================================================= */
 
 static bool a650_video_decode_enabled(void) {
-    /* Elish does not ship a QcomIris/Venus kernel video backend.  Fail closed by probing
-     * the actual device node; do not let an environment variable advertise decoder profiles
-     * when the required kernel interface is absent. */
-    static int s_cached = -1;
-    if (s_cached < 0) {
-        HANDLE h = CreateFileA("\\\\.\\QcomIris", GENERIC_READ | GENERIC_WRITE,
-                               FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
-        if (h != INVALID_HANDLE_VALUE) {
-            CloseHandle(h);
-            s_cached = 1;
-        } else {
-            s_cached = 0;
-        }
+    /*
+     * f679 (2026-12-21): the probe result must NOT be cached forever.
+     *
+     * The Venus kernel driver (elish-venus.sys) is a PnP device that starts on demand, and
+     * it may well come up *after* the D3D11 processes (dwm, Edge) have already created their
+     * devices.  The old code cached the first failure in a static, so a process that probed
+     * too early would report "0 decoder profiles" for its whole lifetime - Edge then silently
+     * fell back to software decoding, which pegged the CPU and starved the desktop.
+     *
+     * Now: once the device is found the result sticks (cheap), but a failure is retried
+     * every 2 seconds so a late-starting Venus driver is picked up without a reboot.
+     */
+    static LONG s_cached = 0;         /* 0 = unknown, 1 = available */
+    static volatile LONG64 s_lastTry = 0;
+
+    if (InterlockedCompareExchange(&s_cached, 0, 0) == 1)
+        return true;
+
+    /* Retry at most once every 2 seconds while the device is still missing.  The cooldown is
+     * tracked with the QPC so this stays cheap and, importantly, never blocks the caller -
+     * these functions run on D3D11 device-creation threads. */
+    LARGE_INTEGER qpc, freq;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&qpc);
+    LONG64 now = qpc.QuadPart;
+
+    LONG64 last = (LONG64)InterlockedCompareExchangePointer((PVOID volatile *)&s_lastTry, 0, 0);
+    if (last != 0 && (now - last) < (freq.QuadPart * 2ll))
+        return false;                  /* probed recently, not yet */
+    InterlockedExchangePointer((PVOID volatile *)&s_lastTry, (PVOID)now);
+
+    HANDLE h = CreateFileA("\\\\.\\QcomIris", GENERIC_READ | GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+        CloseHandle(h);
+        InterlockedExchange(&s_cached, 1);
+        A650_INFO("d3d11video: \\.\\QcomIris is available - hardware decode enabled");
+        return true;
     }
-    return s_cached != 0;
+    return false;
 }
 
 static bool a650_video_zc_enabled(void) {

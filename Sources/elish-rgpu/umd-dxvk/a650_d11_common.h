@@ -184,6 +184,14 @@ typedef struct A650D11Device {
     UINT                     elish_fb_last_src_w;
     UINT                     elish_fb_last_src_h;
     UINT                     elish_fb_frame_cnt;
+    UINT                     elish_fb_retry_log; /* first "EFBQ not ready" warning only */
+    /* f681 (2026-12-21): zero-copy scanout.  Resources that are created as
+     * D3D10_DDI_BIND_PRESENT and match the framebuffer geometry 1:1 are handed the
+     * framebuffer's own VkImage, so the compositor renders straight into the buffer
+     * the DPU scans out - no full-screen copy per frame.  elish_fb_zc_used counts the
+     * resources that currently hold a slot (never more than elish_fb_count). */
+    UINT                     elish_fb_zc_used;
+    UINT                     elish_fb_zc_next;
     /* Lightweight perf counters (logged every 120 frames) */
     UINT                     elish_perf_frames;
     UINT64                   elish_perf_blit_us;
@@ -191,6 +199,11 @@ typedef struct A650D11Device {
     UINT64                   elish_perf_flip_us;
     UINT64                   elish_perf_estd_us;
     UINT                     elish_perf_estd_calls;
+    UINT64                   elish_perf_t0_qpc;        /* QPC at PERF window start */
+    UINT64                   elish_perf_estd_lock_us;  /* Lock2 + Unlock2 */
+    UINT64                   elish_perf_estd_scan_us;  /* memcmp / shadow update */
+    UINT64                   elish_perf_estd_up_us;    /* UpdateSubresource */
+    UINT64                   elish_perf_estd_bytes;    /* surface bytes scanned in window */
     volatile LONG            elish_estd_zc_count;
     /* Async double-buffered MDP flip thread (eliminates synchronous run_ahead=0 stall in DWM) */
     HANDLE                   elish_flip_thread;
@@ -218,9 +231,21 @@ typedef struct A650D11Resource {
     ULONGLONG       estd_last_sync_frame;
     void           *estd_shadow;
     size_t          estd_shadow_size;
+    UINT            estd_quiet;       /* consecutive full scans with no change (0..32) */
+    UINT            estd_probe_row;   /* next row block to probe while the surface is stable */
     void           *gop_mapped;
     UINT            gop_pitch;
     VkDeviceSize    gop_offset;
+    /* f681 (2026-12-21): zero-copy scanout.  fb_slot >= 0 means this resource IS the
+     * framebuffer buffer with that index (vk_image / vk_memory are borrowed from
+     * device->elish_fb_res[fb_slot] and must not be destroyed with the resource). */
+    INT             fb_slot;
+    BOOL            fb_borrowed;
+    /* f681: the normal image/memory that was created for this resource.  When the
+     * resource is bound to the framebuffer those are replaced by the framebuffer's own
+     * handles, so the originals are kept here and released with the resource. */
+    VkImage         zc_spare_image;
+    VkDeviceMemory  zc_spare_memory;
 } A650D11Resource;
 
 /* Turnip Vulkan WSI Present-Only shell TLS registration (exported undecorated __cdecl) */
@@ -244,6 +269,14 @@ void a650_video_flush_av1_for_resource(
 /* WDDM 2.0+ explicit residency helpers */
 HRESULT a650_make_resident(A650D11Device *device, D3DKMT_HANDLE hAlloc);
 void    a650_evict(A650D11Device *device, D3DKMT_HANDLE hAlloc);
+
+/* f681 (2026-12-21): framebuffer mirror + zero-copy helpers (a650_dxgi.c) */
+BOOL elish_fb_gpu_init(A650D11Device *device);
+/* Hand `res` one of the framebuffer's own VkImages when it is a presentable surface
+ * whose geometry matches the panel 1:1.  Returns TRUE when the resource now lives
+ * inside the framebuffer (no per-frame copy). */
+BOOL a650_elish_fb_zc_bind(A650D11Device *device, A650D11Resource *res,
+                           UINT width, UINT height, UINT format);
 
 /* Resource entrypoints */
 HRESULT a650_create_or_import_vk_image(

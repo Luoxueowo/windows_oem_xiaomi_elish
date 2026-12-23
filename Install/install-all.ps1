@@ -511,6 +511,23 @@ if ((Test-Path $rgpuDir) -and (Test-Path (Join-Path $rgpuDir "elishrgpu.inf"))) 
         [void][ElishGpuDev]::SetupDiDestroyDeviceInfoList($dh)
     }
 
+    # f675: the Venus video decoder driver is a root-enumerated software device as well.
+    # pnputil only stages the package - a ROOT\ device has to be created explicitly with
+    # SetupAPI, otherwise the driver is never loaded and \\.\QcomIris never appears.
+    $venusDev = Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains "ROOT\ELISHVENUS" }
+    if (-not $venusDev) {
+        Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public class ElishVenusDev{[StructLayout(LayoutKind.Sequential)]public struct D{public uint s;public Guid g;public uint i;public IntPtr r;}[DllImport("setupapi.dll",SetLastError=true)]public static extern IntPtr SetupDiCreateDeviceInfoList(ref Guid g,IntPtr h);[DllImport("setupapi.dll",CharSet=CharSet.Unicode,SetLastError=true)]public static extern bool SetupDiCreateDeviceInfoW(IntPtr l,string n,ref Guid g,string d,IntPtr h,uint f,ref D o);[DllImport("setupapi.dll",CharSet=CharSet.Unicode,SetLastError=true)]public static extern bool SetupDiSetDeviceRegistryPropertyW(IntPtr l,ref D o,uint p,byte[] b,uint sz);[DllImport("setupapi.dll",SetLastError=true)]public static extern bool SetupDiCallClassInstaller(uint f,IntPtr l,ref D o);[DllImport("setupapi.dll")]public static extern bool SetupDiDestroyDeviceInfoList(IntPtr l);}' -ErrorAction SilentlyContinue
+        $dv = [Guid]"{4d36e97d-e325-11ce-bfc1-08002be10318}"
+        $vh = [ElishVenusDev]::SetupDiCreateDeviceInfoList([ref]$dv, [IntPtr]::Zero)
+        $vd = New-Object ElishVenusDev+D; $vd.s = [Runtime.InteropServices.Marshal]::SizeOf($vd)
+        [void][ElishVenusDev]::SetupDiCreateDeviceInfoW($vh, "ELISHVENUS", [ref]$dv, "Xiaomi Pad 5 Pro Venus Video Decoder", [IntPtr]::Zero, 1, [ref]$vd)
+        $vb = [Text.Encoding]::Unicode.GetBytes("ROOT\ELISHVENUS`0`0")
+        [void][ElishVenusDev]::SetupDiSetDeviceRegistryPropertyW($vh, [ref]$vd, 1, $vb, $vb.Length)
+        [void][ElishVenusDev]::SetupDiCallClassInstaller(0x19, $vh, [ref]$vd)
+        [void][ElishVenusDev]::SetupDiDestroyDeviceInfoList($vh)
+        Write-Host "  -> [OK] created ROOT\ELISHVENUS" -ForegroundColor Green
+    }
+
     # 1) 打印待安装的驱动版本与哈希
     $newInfVer = "(未知)"
     if (Test-Path $rgpuInf) {
@@ -691,7 +708,10 @@ if ((Test-Path $rgpuDir) -and (Test-Path (Join-Path $rgpuDir "elishrgpu.inf"))) 
 
     $rgpuParams = "HKLM:\SYSTEM\CurrentControlSet\Services\elishrgpu\Parameters"
     if (-not (Test-Path $rgpuParams)) { New-Item -Path $rgpuParams -Force | Out-Null }
-    New-ItemProperty -Path $rgpuParams -Name "UmdAllow" -Value "dwm.exe;dxgiadaptercache.exe;SystemSettings.exe;Taskmgr.exe" -PropertyType String -Force -ErrorAction Stop | Out-Null
+    # UmdAllow was the process whitelist of the old elishumd (Mesa) OpenAdapter gate.  The
+    # current stack (elish_d3d11umd.dll, DXVK + Turnip) has no such gate: every D3D11 process
+    # uses the driver.  Remove the stale value so it cannot confuse diagnostics.
+    Remove-ItemProperty -Path $rgpuParams -Name "UmdAllow" -ErrorAction SilentlyContinue
     if (-not (Get-ItemProperty -Path $rgpuParams -Name "DisplayEnable" -ErrorAction SilentlyContinue)) {
         New-ItemProperty -Path $rgpuParams -Name "DisplayEnable" -Value 0 -PropertyType DWord -Force | Out-Null
     }

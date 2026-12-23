@@ -295,6 +295,10 @@ static DWORD WINAPI elish_flip_thread_proc(LPVOID arg) {
                 fw.max_wait_us = 20000u;
                 (void)elish_fb_escape(device, &fw, (UINT)sizeof(fw));
             }
+        } else {
+            static volatile LONG efail_logged;
+            if (InterlockedIncrement(&efail_logged) <= 8)
+                A650_WARN("ELISH-FB dbg: EFLP buf=%u rejected by KMD (flip not armed)", buf);
         }
         SetEvent(device->elish_flip_done_ev);
     }
@@ -366,7 +370,7 @@ static BOOL elish_fb_escape(A650D11Device *device, void *buf, UINT sz) {
     return SUCCEEDED(device->base.KTCallbacks.pfnEscapeCb(device->base.pAdapter->hRTAdapter.handle, &cb));
 }
 
-static BOOL elish_fb_gpu_init(A650D11Device *device) {
+BOOL elish_fb_gpu_init(A650D11Device *device) {
     if (device->elish_fb_state != 0)
         return device->elish_fb_state > 0;
 
@@ -375,18 +379,20 @@ static BOOL elish_fb_gpu_init(A650D11Device *device) {
         return FALSE;
     }
 
-    /* On cold boot, DWM may present before KMD finishes mapping ELISH_FB_GPU_VA.
-     * Retry EFBQ every 30 frames instead of permanently locking into CPU EPRS fallback. */
-    if ((device->elish_fb_frame_cnt++ % 30u) != 0u)
-        return FALSE;
+    /* On cold boot DWM presents its first frames while the KMD is still bringing the GPU up
+     * (the KMD logs HW ATTACHED / FBMAP only ~10 s after boot on 6 GB units), then goes idle.
+     * A retry every 30 frames therefore never fires again and the desktop stays black; ask EFBQ
+     * on every present until the KMD answers, so the first frame after the framebuffer is
+     * mapped switches to GPU direct scanout. */
+    device->elish_fb_frame_cnt++;
 
     struct elish_escape_fbinfo fbi;
     memset(&fbi, 0, sizeof(fbi));
     fbi.magic = ELISH_ESCAPE_FBINFO_MAGIC;
     if (!elish_fb_escape(device, &fbi, (UINT)sizeof(fbi)) ||
         fbi.width == 0u || fbi.height == 0u || fbi.pitch < fbi.width * 4u || fbi.gpu_va == 0ull) {
-        if (device->elish_fb_frame_cnt <= 31u)
-            A650_WARN("ELISH-FB: EFBQ not ready yet -> temporary CPU GOP fallback (will retry)");
+        if (device->elish_fb_retry_log++ == 0u)
+            A650_WARN("ELISH-FB: EFBQ not ready yet -> temporary CPU GOP fallback (retry on every present)");
         return FALSE;
     }
 
@@ -527,8 +533,83 @@ static BOOL elish_fb_gpu_init(A650D11Device *device) {
     return TRUE;
 }
 
+/*
+ * f681 (2026-12-21): ZERO-COPY SCANOUT.
+ *
+ * The compositor (DWM) renders its swap-chain back buffers through this UMD.  Normally
+ * that means every frame is copied once more into the framebuffer the DPU scans out -
+ * a full-screen 1600x2560x4 = 16.38 MB read plus 16.38 MB write, and in the landscape
+ * desktop it is a 90 degree TRANSPOSE, whose source reads walk a column at a time
+ * (6400 byte stride) and therefore waste ~16x of the texture bandwidth.  That copy is
+ * what limits the panel to a fraction of its 120 Hz.
+ *
+ * When the presentable surface has exactly the panel geometry (1600x2560, BGRA8) the
+ * compositor can render *straight into* the framebuffer: the buffer the DPU scans out
+ * is the buffer the compositor draws into, and Present degenerates into a flip.
+ *
+ * Slot assignment is round robin over the framebuffer's own buffers, and a resource
+ * keeps its slot for its lifetime, so the compositor's N back buffers map onto N
+ * distinct framebuffer buffers - the classic triple buffered swap chain, which is
+ * tear free: while the DPU scans buffer i, the compositor draws into buffer i+1.
+ *
+ * Preconditions that are enforced here:
+ *   - the framebuffer mirror must be up (the KMD has to be attached and the FB mapped),
+ *   - the geometry and format must match exactly (a rotated or scaled surface would
+ *     still need the copy),
+ *   - at most elish_fb_count resources may hold a slot, so a second full-screen
+ *     swap chain can never steal the compositor's buffers.
+ */
+BOOL a650_elish_fb_zc_bind(A650D11Device *device, A650D11Resource *res,
+                           UINT width, UINT height, UINT format)
+{
+    if (!device || !res || !device->base.pDev1)
+        return FALSE;
+    if (res->fb_borrowed)
+        return TRUE;                      /* already inside the framebuffer */
+    /* f681: only bind once the framebuffer mirror is KNOWN to be up.  It is brought
+     * up by the present path (elish_gpu_present_primary -> elish_fb_gpu_init), which
+     * retries the EFBQ escape on every frame until the KMD has attached.  Calling
+     * elish_fb_gpu_init() from the resource-creation path instead is NOT safe: at that
+     * point the device is not fully initialised yet, the import can fail, and
+     * elish_fb_gpu_init() then latches elish_fb_state = -1 - which permanently
+     * switches the whole present path back to the slow CPU GOP copy (measured: EFLP
+     * flips dropped to 0, GPU busy 0.3 %). */
+    if (device->elish_fb_state != 1)
+        return FALSE;
+    if (device->elish_fb_count < 2u)
+        return FALSE;
+    if (device->elish_fb_zc_used >= device->elish_fb_count)
+        return FALSE;                     /* no slot left for this swap chain */
+    if (width != device->elish_fb_w || height != device->elish_fb_h)
+        return FALSE;                     /* not a 1:1 panel-sized surface */
+    if (format != DXGI_FORMAT_B8G8R8A8_UNORM)
+        return FALSE;                     /* BGRA only: the DPU scans BGRA */
+
+    UINT slot = device->elish_fb_zc_next % device->elish_fb_count;
+    A650D11Resource *fb = device->elish_fb_res[slot];
+    if (!fb || fb->vk_image == VK_NULL_HANDLE || fb->vk_memory == VK_NULL_HANDLE)
+        return FALSE;
+
+    device->elish_fb_zc_next++;
+    device->elish_fb_zc_used++;
+    res->zc_spare_image  = res->vk_image;    /* keep the normal image alive */
+    res->zc_spare_memory = res->vk_memory;
+    res->fb_slot     = (INT)slot;
+    res->fb_borrowed = TRUE;
+    res->vk_image    = fb->vk_image;
+    res->vk_memory   = fb->vk_memory;
+    A650_WARN("ELISH-ZC: present surface bound to framebuffer slot %u (%ux%u) - zero copy",
+              slot, width, height);
+    return TRUE;
+}
+
 static BOOL elish_gpu_present_primary(A650D11Device *device, A650D11Resource *src) {
-    if (!device || !src || !src->base.IsPresentable || !src->base.pResource)
+    /* f681: a zero-copy surface is a presentable surface that lives inside the
+     * framebuffer, so it takes the same path even though IsPresentable is 0
+     * (the DXGI swap chain is created with D3D10_DDI_BIND_PRESENT, not with a
+     * primary descriptor). */
+    BOOL zc = (src != NULL && src->fb_borrowed && src->fb_slot >= 0);
+    if (!device || !src || (!src->base.IsPresentable && !zc) || !src->base.pResource)
         return FALSE;
     if (!elish_fb_gpu_init(device))
         return FALSE;
@@ -550,6 +631,22 @@ static BOOL elish_gpu_present_primary(A650D11Device *device, A650D11Resource *sr
     device->elish_fb_frame_cnt++;
     UINT rot = device->elish_fb_rot;
 
+    /* T2 debug: log the direct-scanout inputs whenever they change (rotation / mode switches) */
+    {
+        static volatile LONG64 dbg_sig;
+        LONG64 sig = ((LONG64)src->base.Width << 48) | ((LONG64)src->base.Height << 40) |
+                     ((LONG64)(UINT)src->base.Format << 32) | ((LONG64)rot << 24) |
+                     ((LONG64)device->elish_fb_count << 16) |
+                     ((LONG64)(device->elish_fb_state & 0xFF) << 8) |
+                     (LONG64)(device->elish_flip_thread != NULL ? 1 : 0);
+        if (InterlockedCompareExchange64(&dbg_sig, sig, dbg_sig) != sig)
+            A650_WARN("ELISH-FB dbg: present src=%ux%u fmt=%u fb=%ux%u fmt=%u rot=%u nbuf=%u state=%d async=%d",
+                      src->base.Width, src->base.Height, (unsigned)src->base.Format,
+                      device->elish_fb_w, device->elish_fb_h,
+                      (unsigned)DXGI_FORMAT_B8G8R8A8_UNORM, rot, device->elish_fb_count, (int)device->elish_fb_state,
+                      device->elish_flip_thread != NULL ? 1 : 0);
+    }
+
     BOOL use_async = (device->elish_flip_thread != NULL &&
                       device->base.presentFenceReady && !device->base.presentFenceDisabled &&
                       device->base.pPresentFence && device->base.pCtx4) ? TRUE : FALSE;
@@ -565,10 +662,15 @@ static BOOL elish_gpu_present_primary(A650D11Device *device, A650D11Resource *sr
     }
     QueryPerformanceCounter(&q3); /* q3 - q0 = VSync flip-wait time; q1 - q3 = actual blit submit time */
 
-    UINT back = (device->elish_fb_count > 1u) ? ((device->elish_fb_front + 1u) % device->elish_fb_count) : 0u;
+    UINT back = zc ? (UINT)src->fb_slot
+                   : ((device->elish_fb_count > 1u) ? ((device->elish_fb_front + 1u) % device->elish_fb_count) : 0u);
     A650D11Resource *fb = device->elish_fb_res[back];
-    if (!fb || !fb->base.pResource)
+    if (!fb || !fb->base.pResource) {
+        static volatile LONG fblogged;
+        if (InterlockedIncrement(&fblogged) <= 8)
+            A650_WARN("ELISH-FB dbg: fb[%u] missing (fb=%p)", back, (void *)fb);
         return FALSE;
+    }
 
     DXGI_DDI_ARG_BLT1 blt;
     memset(&blt, 0, sizeof(blt));
@@ -587,8 +689,10 @@ static BOOL elish_gpu_present_primary(A650D11Device *device, A650D11Resource *sr
         HRESULT bhr = E_FAIL;
         if (device->base.presentLockInit)
             EnterCriticalSection(&device->base.presentLock);
-        bhr = a650_dxgi_blt_stretch(device, fb, 0u, src, 0u, &blt);
-        if (SUCCEEDED(bhr)) {
+        if (zc) {
+            /* f681: zero copy - the compositor already drew into fb[back], there is
+             * nothing to copy.  Only the fence (so the flip waits for the compositor's
+             * drawing to retire) and the flip itself are left. */
             sig_val = ++device->base.presentFenceValue;
             bhr = ID3D11DeviceContext4_Signal(device->base.pCtx4, device->base.pPresentFence, sig_val);
             if (SUCCEEDED(bhr)) {
@@ -597,11 +701,31 @@ static BOOL elish_gpu_present_primary(A650D11Device *device, A650D11Resource *sr
                     ID3D11DeviceContext1_Flush(device->base.pCtx1);
                 }
             }
+        } else {
+            bhr = a650_dxgi_blt_stretch(device, fb, 0u, src, 0u, &blt);
+        }
+        if (SUCCEEDED(bhr)) {
+            if (!zc) {
+                sig_val = ++device->base.presentFenceValue;
+                bhr = ID3D11DeviceContext4_Signal(device->base.pCtx4, device->base.pPresentFence, sig_val);
+                if (SUCCEEDED(bhr)) {
+                    if (!device->base.pDev1 ||
+                        FAILED(DXVK_IDXGIVkInteropDevice1_FlushRenderingCommands(device->base.pDev1))) {
+                        ID3D11DeviceContext1_Flush(device->base.pCtx1);
+                    }
+                }
+            }
         }
         if (device->base.presentLockInit)
             LeaveCriticalSection(&device->base.presentLock);
-        if (FAILED(bhr))
+        if (FAILED(bhr)) {
+            static volatile LONG bltlogged;
+            if (InterlockedIncrement(&bltlogged) <= 8)
+                A650_WARN("ELISH-FB dbg: blt failed hr=0x%08lx rot=%u src=%ux%u dst=%ux%u async=%d",
+                          (unsigned long)bhr, rot, src->base.Width, src->base.Height,
+                          device->elish_fb_w, device->elish_fb_h, use_async ? 1 : 0);
             return FALSE;
+        }
 
         QueryPerformanceCounter(&q1);
         device->elish_flip_pending_fence     = sig_val;
@@ -612,11 +736,17 @@ static BOOL elish_gpu_present_primary(A650D11Device *device, A650D11Resource *sr
     } else {
         if (device->base.presentLockInit)
             EnterCriticalSection(&device->base.presentLock);
-        HRESULT bhr = a650_dxgi_blt_stretch(device, fb, 0u, src, 0u, &blt);
+        HRESULT bhr = zc ? S_OK : a650_dxgi_blt_stretch(device, fb, 0u, src, 0u, &blt);
         if (device->base.presentLockInit)
             LeaveCriticalSection(&device->base.presentLock);
-        if (FAILED(bhr))
+        if (FAILED(bhr)) {
+            static volatile LONG bltlogged;
+            if (InterlockedIncrement(&bltlogged) <= 8)
+                A650_WARN("ELISH-FB dbg: blt failed hr=0x%08lx rot=%u src=%ux%u dst=%ux%u async=%d",
+                          (unsigned long)bhr, rot, src->base.Width, src->base.Height,
+                          device->elish_fb_w, device->elish_fb_h, use_async ? 1 : 0);
             return FALSE;
+        }
 
         QueryPerformanceCounter(&q1);
         /* Flush and wait (~1 ms on Adreno 650) for the rotated GPU blit into fb[back] to finish */
@@ -649,13 +779,27 @@ static BOOL elish_gpu_present_primary(A650D11Device *device, A650D11Resource *sr
         device->elish_perf_frames++;
         if (device->elish_perf_frames >= 120u) {
             UINT n = device->elish_perf_frames;
-            A650_WARN("ELISH-PERF(n=%u): blit=%llu us sync=%llu us flip=%llu us estd_cpu=%u(%llu us) estd_zc=%ld",
-                      n,
+            LARGE_INTEGER t1;
+            UINT64 span_us = 0;
+            UINT fps = 0;
+
+            QueryPerformanceCounter(&t1);
+            if (device->elish_perf_t0_qpc != 0 && t1.QuadPart > (LONGLONG)device->elish_perf_t0_qpc)
+                span_us = (UINT64)((t1.QuadPart - (LONGLONG)device->elish_perf_t0_qpc) * 1000000LL / qf.QuadPart);
+            if (span_us != 0)
+                fps = (UINT)(((UINT64)n * 1000000ull) / span_us);
+            A650_WARN("ELISH-PERF(n=%u): fps=%u span=%llu ms blit=%llu us sync=%llu us flip=%llu us estd_cpu=%u(%llu us/call, %llu us/frame, lock=%llu scan=%llu up=%llu scanMBs=%llu) estd_zc=%ld",
+                      n, fps, (unsigned long long)(span_us / 1000ULL),
                       (unsigned long long)(device->elish_perf_blit_us / n),
                       (unsigned long long)(device->elish_perf_sync_us / n),
                       (unsigned long long)(device->elish_perf_flip_us / n),
                       device->elish_perf_estd_calls,
                       (unsigned long long)(device->elish_perf_estd_calls ? (device->elish_perf_estd_us / device->elish_perf_estd_calls) : 0ULL),
+                      (unsigned long long)(device->elish_perf_estd_us / n),
+                      (unsigned long long)(device->elish_perf_estd_calls ? (device->elish_perf_estd_lock_us / device->elish_perf_estd_calls) : 0ULL),
+                      (unsigned long long)(device->elish_perf_estd_calls ? (device->elish_perf_estd_scan_us / device->elish_perf_estd_calls) : 0ULL),
+                      (unsigned long long)(device->elish_perf_estd_calls ? (device->elish_perf_estd_up_us / device->elish_perf_estd_calls) : 0ULL),
+                      (unsigned long long)(device->elish_perf_estd_scan_us ? (device->elish_perf_estd_bytes * 1000000ull / (device->elish_perf_estd_scan_us * 1024ull * 1024ull)) : 0ULL),
                       (long)device->elish_estd_zc_count);
             device->elish_perf_frames = 0u;
             device->elish_perf_blit_us = 0ULL;
@@ -663,6 +807,15 @@ static BOOL elish_gpu_present_primary(A650D11Device *device, A650D11Resource *sr
             device->elish_perf_flip_us = 0ULL;
             device->elish_perf_estd_us = 0ULL;
             device->elish_perf_estd_calls = 0u;
+            device->elish_perf_estd_lock_us = 0ULL;
+            device->elish_perf_estd_scan_us = 0ULL;
+            device->elish_perf_estd_up_us = 0ULL;
+            device->elish_perf_estd_bytes = 0ULL;
+            device->elish_perf_t0_qpc = (UINT64)t1.QuadPart;
+        } else if (device->elish_perf_t0_qpc == 0) {
+            LARGE_INTEGER tn;
+            QueryPerformanceCounter(&tn);
+            device->elish_perf_t0_qpc = (UINT64)tn.QuadPart;
         }
     }
     return TRUE;
@@ -813,15 +966,22 @@ static HRESULT a650_dxgi_present_common(
     }
 
     /* ELISH-PAD5PRO Phase 4: Prefer zero-CPU-copy GPU rotated blit into ELISH_FB_GPU_VA +
-     * MDP hardware double-buffer flip; fall back to CPU UEFI GOP escape ('EPRS') if unavailable. */
+     * MDP hardware double-buffer flip; fall back to CPU UEFI GOP escape ('EPRS') if unavailable.
+     * f681: a zero-copy surface (fb_borrowed) is already inside the framebuffer, so it
+     * takes the same path even though IsPresentable is 0 for a DXGI swap chain. */
     HRESULT hr = S_OK;
-    if (src->base.IsPresentable && dst == NULL && src->vk_memory != VK_NULL_HANDLE) {
+    BOOL zc_present = (src->fb_borrowed && src->fb_slot >= 0);
+    if ((src->base.IsPresentable || zc_present) && dst == NULL && src->vk_memory != VK_NULL_HANDLE) {
         if (!elish_gpu_present_primary(device, src)) {
             hr = a650_sync_gpu_paced(device, 0u);
             if (SUCCEEDED(hr))
                 elish_gop_present_primary(device, src, dirty_rects, dirty_count);
         }
     } else {
+        static volatile LONG ndlogged;
+        if (InterlockedIncrement(&ndlogged) <= 8)
+            A650_WARN("ELISH-FB dbg: present bypasses direct path presentable=%d dst=%p vkmem=%p",
+                      src->base.IsPresentable ? 1 : 0, (void *)dst, (void *)src->vk_memory);
         hr = a650_sync_gpu_paced(device, run_ahead);
     }
     if (SUCCEEDED(hr) && device->base.pfnPresentCb) {
@@ -927,7 +1087,7 @@ extern void tritonDxbcComputeHash(const void *pvData, uint32_t cbData, uint8_t p
 
 static bool a650_ensure_blit_rig_locked(A650D11Device *device) {
     if (device->base.pBlitVS && device->base.pBlitPS &&
-        device->base.pBlitSampler && device->base.pBlitCB)
+        device->base.pBlitSampler && device->base.pBlitSamplerPoint && device->base.pBlitCB)
         return true;
     if (device->base.blitInitFailed)
         return false;
@@ -961,6 +1121,20 @@ static bool a650_ensure_blit_rig_locked(A650D11Device *device) {
         hr = ID3D11Device1_CreateSamplerState(device->base.pDev1, &sd, &device->base.pBlitSampler);
     }
     if (SUCCEEDED(hr)) {
+        /* f671 (2026-12-21): the point sampler for 1:1 blits.  A 1:1 copy samples the
+         * texel centre exactly, so nearest is bit-identical to bilinear here and costs
+         * one texture fetch instead of four - the present path copies the full panel
+         * (1600x2560 = 4.1 Mpixel) every frame, so this is 12.4 M fetches saved. */
+        D3D11_SAMPLER_DESC sd = {0};
+        sd.Filter         = D3D11_FILTER_MIN_MAG_MIP_POINT;   // min/mag/mip all point
+        sd.AddressU       = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.AddressV       = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.AddressW       = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+        sd.MaxLOD         = D3D11_FLOAT32_MAX;
+        hr = ID3D11Device1_CreateSamplerState(device->base.pDev1, &sd, &device->base.pBlitSamplerPoint);
+    }
+    if (SUCCEEDED(hr)) {
         D3D11_BUFFER_DESC bd = {0};
         bd.ByteWidth      = 16;
         bd.Usage          = D3D11_USAGE_DEFAULT;
@@ -974,6 +1148,7 @@ static bool a650_ensure_blit_rig_locked(A650D11Device *device) {
         if (device->base.pBlitPS)      { ID3D11PixelShader_Release(device->base.pBlitPS);       device->base.pBlitPS = NULL; }
         if (device->pBlitPSRot)        { ID3D11PixelShader_Release(device->pBlitPSRot);         device->pBlitPSRot = NULL; }
         if (device->base.pBlitSampler) { ID3D11SamplerState_Release(device->base.pBlitSampler); device->base.pBlitSampler = NULL; }
+        if (device->base.pBlitSamplerPoint) { ID3D11SamplerState_Release(device->base.pBlitSamplerPoint); device->base.pBlitSamplerPoint = NULL; }
         if (device->base.pBlitCB)      { ID3D11Buffer_Release(device->base.pBlitCB);            device->base.pBlitCB = NULL; }
         device->base.blitInitFailed = TRUE;
         return false;
@@ -1267,7 +1442,14 @@ static HRESULT a650_dxgi_blt_stretch(
     ID3D11DeviceContext1_HSSetShader(ctx, NULL, NULL, 0);
     ID3D11DeviceContext1_DSSetShader(ctx, NULL, NULL, 0);
     ID3D11DeviceContext1_PSSetShaderResources(ctx, 0, 1, &srv);
-    ID3D11DeviceContext1_PSSetSamplers(ctx, 0, 1, &device->base.pBlitSampler);
+    /* f671 (2026-12-21): a 1:1 blt (no scaling) samples the texel centre exactly, so the
+     * point sampler is bit-identical to bilinear and reads one texel instead of four. */
+    {
+        bool one_to_one = (du == 1.0f && dv == 1.0f);
+        ID3D11SamplerState *smp = one_to_one ? device->base.pBlitSamplerPoint
+                                             : device->base.pBlitSampler;
+        ID3D11DeviceContext1_PSSetSamplers(ctx, 0, 1, &smp);
+    }
     ID3D11DeviceContext1_PSSetConstantBuffers(ctx, 0, 1, &device->base.pBlitCB);
     ID3D11DeviceContext1_Draw(ctx, 3, 0);
 

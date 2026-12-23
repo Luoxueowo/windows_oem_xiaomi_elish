@@ -191,10 +191,33 @@ DXVK 上游仍使用 GNU Makefile，因此构建脚本调用 `C:\msys64\usr\bin\
 
 ## 已知问题与使用注意事项
 
+0. **视频硬件解码（`17_elish-venus` + UMD 的 D3D11VA）**
+   - Venus 内核驱动（`elish-venus.sys`）已 bring-up 成功，会创建 `\\.\QcomIris` 用户态接口；
+     UMD 的 D3D11VA 解码器在探测到该接口后自动启用 H.264 / HEVC / VP9 硬解。
+   - **Edge / Chromium 走 D3D11VA 需要关掉 MF 路径**：注册
+     `HKCU\Software\Policies\Microsoft\Edge\DisabledFeatures = MediaFoundationClearPlayback`
+     （Edge 122 的 H.264 默认走 `Media Foundation H264 解码器 (DXVA VDA)`，
+     而 ARM64 Windows 没有注册 MF 硬件解码器 MFT，会直接回落 FFmpeg 软解，
+     表现为「CPU 吃满、GPU 空闲、整机卡顿、刷新率掉到 24 fps」）。
+     设置后实测 Edge 顶层进程 CPU 下降约 96%。
+   - `elish-venus` 服务已设为开机自启（`Start = 0`）：Venus 是按需启动的 PnP 设备，
+     若晚于 DWM / Edge 起来，UMD 的探测会失败（UMD 已改为每 2 秒重试，不会永久缓存失败）。
+   - **4K 硬解目前不可用**：固件为 4K 要求 48 MiB scratch + 96 MiB scratch1 的**连续**物理内存
+     （Venus 使用 SMMU stage-2 BYPASS，物理地址直通，必须连续），6 GB 机型分配不出来。
+     需要给 Venus 配 SMMU stage-1 翻译才能解决。
+
 1. **显示与息屏 / 锁屏（`05_elish-backlight` / UEFI `SimpleFB` / `16_elish-rgpu`）**
    - 默认显示管线使用 UEFI `SimpleFB`（`Microsoft Basic Display Driver`），缺少完整 MIPI DSI 唤醒重初始化能力。一旦系统自动进入息屏/现代待机（`GUID_CONSOLE_DISPLAY_STATE = 0`）或工作 PC 远程桌面（RDP）接管并断开，屏幕会无法唤醒（只能重启恢复）。
    - `16_elish-rgpu` 安装后默认采用 `DisplayEnable = 0`（Render-Only 仅渲染加速），通过 `elish-gpu.ps1 display-on` 开启 WDDM 桌面接管, 目前仍处于调试阶段（6G内存版本存在闪屏或黑屏现象）。
    - **建议配置**：关闭系统自动息屏与睡眠超时（`powercfg /change monitor-timeout-ac 0`、`monitor-timeout-dc 0`、`standby-timeout-ac 0`、`standby-timeout-dc 0`），设置-电源和电池-电源按钮控件中全部设置为`不执行任何操作`，日常统一通过**短按物理电源键**触发 `elishbl.sys` 内核态息屏 + `Win+L` 锁屏，再按秒亮解锁。
+
+2. **每帧仍有一���整屏拷贝（零拷贝未完成）**
+   - DWM 的 DXGI 交换链 back buffer 带 `D3D10_DDI_BIND_PRESENT` 但**不传 `pPrimaryDesc`**，
+     所以 `IsPresentable` 恒为 FALSE，Present 走 `a650_gop_present_primary()` 的
+     **CPU 逐像素拷贝 16.38 MB**（UMD 日志里 `ELISH-FB dbg: present bypasses direct path
+     presentable=0`）。
+   - 这限制了帧率上限（2 个 vsync/帧）。完整方案见 `docs/elish-zero-copy-plan.md`：
+     让 DWM 的 back buffer 直接使用帧缓冲的 VkImage，Present 只翻转不拷贝。
 
 ## 许可证
 

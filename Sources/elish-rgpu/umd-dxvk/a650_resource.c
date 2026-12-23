@@ -584,6 +584,8 @@ VOID APIENTRY a650_create_resource(
         return;
 
     memset(resource, 0, sizeof(*resource));
+    /* f681: fb_slot = -1 means "this resource is not inside the framebuffer" */
+    resource->fb_slot = -1;
     resource->base.hRTResource = hRTResource;
     resource->base.Dimension   = pArgs->ResourceDimension;
     resource->base.Format      = pArgs->Format;
@@ -758,6 +760,21 @@ VOID APIENTRY a650_create_resource(
             free(init_data);
             tritonSetError(&device->base, hr);
             return;
+        }
+
+        /* f681 (2026-12-21): ZERO COPY.  A presentable surface whose geometry matches the
+         * panel 1:1 is handed the framebuffer's own image, so the compositor draws
+         * straight into the buffer the DPU scans out and Present degenerates into a
+         * flip - the per-frame full-screen copy disappears completely.
+         *
+         * The framebuffer mirror must already be up (the present path brings it up and
+         * retries every frame until the KMD has attached).  We must NOT initialise it
+         * here: at resource-creation time the device is not fully ready and a failed
+         * import would latch elish_fb_state = -1 and permanently push the whole
+         * present path back onto the slow CPU GOP copy. */
+        if (bind_present && !is_primary) {
+            (void)a650_elish_fb_zc_bind(device, resource,
+                                        (UINT)desc.Width, (UINT)desc.Height, (UINT)desc.Format);
         }
 
         uint32_t pitch0 = 0, off0 = 0, pitch1 = 0, off1 = 0;
@@ -1008,6 +1025,8 @@ VOID APIENTRY a650_open_resource(
     }
 
     memset(resource, 0, sizeof(*resource));
+    /* f681: fb_slot = -1 means "this resource is not inside the framebuffer" */
+    resource->fb_slot = -1;
 
     const void *priv_ptr = NULL;
     UINT priv_size = 0u;
@@ -1300,6 +1319,137 @@ VOID APIENTRY a650_open_resource(
     resource->base.pResource = (ID3D11Resource *)tex;
 }
 
+/* Fast row compare for ESTD GDI surfaces.  These surfaces live in write-combined aperture memory,
+ * where CPU reads are the bottleneck (~300-800 MB/s scalar).  Use wide NEON loads (16 B per
+ * instruction, 64 B per loop step) on ARM64 and split large surfaces over short-lived worker
+ * threads: uncached reads are latency-limited, so the scan scales with cores. */
+#if defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#define A650_ESTD_NEON 1
+#endif
+
+static int a650_estd_row_differs(const unsigned char *a, const unsigned char *b, size_t n)
+{
+    size_t i = 0;
+#ifdef A650_ESTD_NEON
+    uint64x2_t acc = vdupq_n_u64(0);
+    for (; i + 64u <= n; i += 64u) {
+        uint64x2_t d0 = veorq_u64(vld1q_u64((const uint64_t *)(a + i)),      vld1q_u64((const uint64_t *)(b + i)));
+        uint64x2_t d1 = veorq_u64(vld1q_u64((const uint64_t *)(a + i + 16)), vld1q_u64((const uint64_t *)(b + i + 16)));
+        uint64x2_t d2 = veorq_u64(vld1q_u64((const uint64_t *)(a + i + 32)), vld1q_u64((const uint64_t *)(b + i + 32)));
+        uint64x2_t d3 = veorq_u64(vld1q_u64((const uint64_t *)(a + i + 48)), vld1q_u64((const uint64_t *)(b + i + 48)));
+        acc = vorrq_u64(acc, vorrq_u64(vorrq_u64(d0, d1), vorrq_u64(d2, d3)));
+    }
+    if (i > 0u) {
+        uint64_t tmp[2];
+        vst1q_u64(tmp, acc);
+        if ((tmp[0] | tmp[1]) != 0u)
+            return 1;
+    }
+#else
+    for (; i + 64u <= n; i += 64u) {
+        UINT64 a0, a1, a2, a3, a4, a5, a6, a7;
+        UINT64 b0, b1, b2, b3, b4, b5, b6, b7;
+        memcpy(&a0, a + i, 8);      memcpy(&a1, a + i + 8, 8);
+        memcpy(&a2, a + i + 16, 8); memcpy(&a3, a + i + 24, 8);
+        memcpy(&a4, a + i + 32, 8); memcpy(&a5, a + i + 40, 8);
+        memcpy(&a6, a + i + 48, 8); memcpy(&a7, a + i + 56, 8);
+        memcpy(&b0, b + i, 8);      memcpy(&b1, b + i + 8, 8);
+        memcpy(&b2, b + i + 16, 8); memcpy(&b3, b + i + 24, 8);
+        memcpy(&b4, b + i + 32, 8); memcpy(&b5, b + i + 40, 8);
+        memcpy(&b6, b + i + 48, 8); memcpy(&b7, b + i + 56, 8);
+        if ((a0 ^ b0) | (a1 ^ b1) | (a2 ^ b2) | (a3 ^ b3) |
+            (a4 ^ b4) | (a5 ^ b5) | (a6 ^ b6) | (a7 ^ b7))
+            return 1;
+    }
+#endif
+    for (; i + 8u <= n; i += 8u) {
+        UINT64 a0, b0;
+        memcpy(&a0, a + i, 8); memcpy(&b0, b + i, 8);
+        if (a0 != b0) return 1;
+    }
+    for (; i < n; i++) {
+        if (a[i] != b[i]) return 1;
+    }
+    return 0;
+}
+
+typedef struct A650EstdSlice {
+    const unsigned char *sh;
+    const unsigned char *src;
+    size_t pitch;
+    UINT y0, y1;
+    UINT ymin, ymax;   /* ymin > ymax when the slice is unchanged */
+} A650EstdSlice;
+
+static DWORD WINAPI a650_estd_scan_slice(LPVOID param)
+{
+    A650EstdSlice *s = (A650EstdSlice *)param;
+    UINT ymin = s->y1, ymax = 0u;
+
+    for (UINT y = s->y0; y < s->y1; y++) {
+        size_t off = (size_t)y * s->pitch;
+        if (a650_estd_row_differs(s->sh + off, s->src + off, s->pitch)) {
+            if (y < ymin) ymin = y;
+            ymax = y;
+        }
+    }
+    s->ymin = ymin;
+    s->ymax = ymax;
+    return 0;
+}
+
+/* Returns the changed row range [*out_min, *out_max]; *out_min > *out_max when nothing changed. */
+static void a650_estd_scan_rows(const unsigned char *sh, const unsigned char *src,
+                                size_t pitch, UINT h, UINT *out_min, UINT *out_max)
+{
+    enum { SLICES = 4u };
+    A650EstdSlice s[SLICES];
+    HANDLE th[SLICES];
+    UINT ymin = h, ymax = 0u;
+
+    if (h < 64u || (size_t)h * pitch < 1024u * 1024u) {
+        ymin = h; ymax = 0u;
+        for (UINT y = 0; y < h; y++) {
+            size_t off = (size_t)y * pitch;
+            if (a650_estd_row_differs(sh + off, src + off, pitch)) {
+                if (y < ymin) ymin = y;
+                ymax = y;
+            }
+        }
+        *out_min = ymin;
+        *out_max = ymax;
+        return;
+    }
+    for (UINT k = 0; k < SLICES; k++) {
+        s[k].sh = sh; s[k].src = src; s[k].pitch = pitch;
+        s[k].y0 = (h * k) / SLICES;
+        s[k].y1 = (h * (k + 1u)) / SLICES;
+        s[k].ymin = s[k].y1; s[k].ymax = 0u;
+        th[k] = NULL;
+    }
+    for (UINT k = 1u; k < SLICES; k++)
+        th[k] = CreateThread(NULL, 0, a650_estd_scan_slice, &s[k], 0, NULL);
+    a650_estd_scan_slice(&s[0]);
+    for (UINT k = 1u; k < SLICES; k++) {
+        if (th[k] != NULL) {
+            WaitForSingleObject(th[k], 5000u);
+            CloseHandle(th[k]);
+        } else {
+            /* thread creation failed: scan this slice on the calling thread */
+            a650_estd_scan_slice(&s[k]);
+        }
+    }
+    for (UINT k = 0; k < SLICES; k++) {
+        if (s[k].ymin <= s[k].ymax) {
+            if (s[k].ymin < ymin) ymin = s[k].ymin;
+            if (s[k].ymax > ymax) ymax = s[k].ymax;
+        }
+    }
+    *out_min = ymin;
+    *out_max = ymax;
+}
+
 void a650_sync_estd_gdi_resource(A650D11Device *dev, A650D11Resource *res) {
     if (!dev || !res || !res->is_estd_gdi || !res->base.pResource ||
         res->base.hKMAllocation == 0 || !dev->base.pCtx1 ||
@@ -1308,8 +1458,9 @@ void a650_sync_estd_gdi_resource(A650D11Device *dev, A650D11Resource *res) {
     ULONGLONG cur_frame = dev->estd_present_seq + 1ULL;
     if (res->estd_last_sync_frame == cur_frame)
         return;
-    LARGE_INTEGER q0, q1, qf;
+    LARGE_INTEGER q0, q1, q2, q3, q4, qf;
     QueryPerformanceCounter(&q0);
+    QueryPerformanceFrequency(&qf);
     D3DDDICB_LOCK2 lk = {0};
     lk.hAllocation = res->base.hKMAllocation;
     if (SUCCEEDED(dev->base.KTCallbacks.pfnLock2Cb(dev->base.hRTDevice.handle, &lk)) &&
@@ -1320,50 +1471,106 @@ void a650_sync_estd_gdi_resource(A650D11Device *dev, A650D11Resource *res) {
         size_t total = (size_t)pitch * (size_t)h;
         const unsigned char *src = (const unsigned char *)lk.pData;
 
+        QueryPerformanceCounter(&q1);
         if (!res->estd_shadow && total > 0 && total <= 64u * 1024u * 1024u) {
             res->estd_shadow = malloc(total);
             if (res->estd_shadow) {
+                unsigned char *sh = (unsigned char *)res->estd_shadow;
                 res->estd_shadow_size = total;
-                memcpy(res->estd_shadow, src, total);
+                memcpy(sh, src, total);
+                QueryPerformanceCounter(&q2);
                 ID3D11DeviceContext1_UpdateSubresource(
                     dev->base.pCtx1, res->base.pResource, 0, NULL,
-                    src, pitch, (UINT)total);
+                    sh, pitch, (UINT)total);
+            } else {
+                QueryPerformanceCounter(&q2);
             }
         } else if (res->estd_shadow && res->estd_shadow_size == total) {
             unsigned char *sh = (unsigned char *)res->estd_shadow;
             UINT y_min = h, y_max = 0;
-            for (UINT y = 0; y < h; y++) {
-                size_t off = (size_t)y * (size_t)pitch;
-                if (memcmp(sh + off, src + off, pitch) != 0) {
-                    if (y < y_min) y_min = y;
-                    y_max = y;
+            BOOLEAN need_scan = TRUE;
+            BOOLEAN dirty = FALSE;
+
+            if (res->estd_quiet >= 2u && h >= 128u) {
+                /* Stable surface: instead of reading the whole surface every frame (6-30 ms for
+                 * a 9.6 MB window in write-combined aperture memory), probe one contiguous 1/8
+                 * slice per frame.  A clean probe keeps the uploaded texture as is; a probe that
+                 * sees a change drops back to full scanning, so GDI updates reach the screen
+                 * within at most a few frames and every frame while the surface keeps changing. */
+                UINT block = (h + 7u) / 8u;
+                UINT y0, y1;
+
+                if (block < 16u) block = 16u;
+                y0 = res->estd_probe_row;
+                if (y0 >= h) y0 = 0u;
+                y1 = y0 + block;
+                if (y1 > h) y1 = h;
+                res->estd_probe_row = (y1 >= h) ? 0u : y1;
+                need_scan = FALSE;
+                for (UINT y = y0; y < y1; y++) {
+                    size_t off = (size_t)y * (size_t)pitch;
+                    if (a650_estd_row_differs(sh + off, src + off, pitch)) {
+                        need_scan = TRUE;
+                        res->estd_quiet = 0u;
+                        res->estd_probe_row = 0u;
+                        break;
+                    }
                 }
             }
-            if (y_min <= y_max) {
+            if (need_scan) {
+                a650_estd_scan_rows(sh, src, pitch, h, &y_min, &y_max);
+                dirty = (y_min <= y_max) ? TRUE : FALSE;
+                if (dirty)
+                    res->estd_quiet = 0u;
+                else if (res->estd_quiet < 32u)
+                    res->estd_quiet++;
+            }
+            QueryPerformanceCounter(&q2);
+            if (dirty) {
                 size_t off = (size_t)y_min * (size_t)pitch;
                 UINT band_h = (y_max - y_min) + 1u;
                 size_t band_bytes = (size_t)band_h * (size_t)pitch;
+                /* One read of the changed band from the aperture into the cached shadow; the
+                 * upload then reads cached memory instead of write-combined aperture memory. */
                 memcpy(sh + off, src + off, band_bytes);
                 D3D11_BOX box = { 0u, y_min, 0u, w, y_max + 1u, 1u };
                 ID3D11DeviceContext1_UpdateSubresource(
                     dev->base.pCtx1, res->base.pResource, 0, &box,
-                    src + off, pitch, (UINT)band_bytes);
+                    sh + off, pitch, (UINT)band_bytes);
             }
         } else {
+            QueryPerformanceCounter(&q2);
             ID3D11DeviceContext1_UpdateSubresource(
                 dev->base.pCtx1, res->base.pResource, 0, NULL,
                 src, pitch, (UINT)total);
         }
+        QueryPerformanceCounter(&q3);
 
         D3DDDICB_UNLOCK2 ulk = {0};
         ulk.hAllocation = res->base.hKMAllocation;
         (void)dev->base.KTCallbacks.pfnUnlock2Cb(dev->base.hRTDevice.handle, &ulk);
         res->estd_last_sync_frame = cur_frame;
-        QueryPerformanceCounter(&q1);
-        QueryPerformanceFrequency(&qf);
+        QueryPerformanceCounter(&q4);
         if (qf.QuadPart > 0) {
-            dev->elish_perf_estd_us += (UINT64)((q1.QuadPart - q0.QuadPart) * 1000000LL / qf.QuadPart);
+            UINT64 tot_us  = (UINT64)((q4.QuadPart - q0.QuadPart) * 1000000LL / qf.QuadPart);
+            UINT64 lock_us = (UINT64)(((q1.QuadPart - q0.QuadPart) + (q4.QuadPart - q3.QuadPart)) * 1000000LL / qf.QuadPart);
+            UINT64 scan_us = (UINT64)((q2.QuadPart - q1.QuadPart) * 1000000LL / qf.QuadPart);
+            UINT64 up_us   = (UINT64)((q3.QuadPart - q2.QuadPart) * 1000000LL / qf.QuadPart);
+            dev->elish_perf_estd_us += tot_us;
             dev->elish_perf_estd_calls++;
+            dev->elish_perf_estd_lock_us += lock_us;
+            dev->elish_perf_estd_scan_us += scan_us;
+            dev->elish_perf_estd_up_us += up_us;
+            dev->elish_perf_estd_bytes += (UINT64)total;
+            {
+                static volatile LONG geolog;
+                LONG idx = InterlockedIncrement(&geolog);
+                if (idx <= 4 || (idx % 120) == 0)
+                    A650_WARN("ELISH-ESTD: sync #%ld %ux%u bytes=%llu took=%llu us (lock=%llu scan=%llu upload=%llu quiet=%u)",
+                              idx, w, h, (unsigned long long)total, (unsigned long long)tot_us,
+                              (unsigned long long)lock_us, (unsigned long long)scan_us,
+                              (unsigned long long)up_us, res->estd_quiet);
+            }
         }
     }
 }
@@ -1533,13 +1740,35 @@ VOID APIENTRY a650_destroy_resource(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE
             }
         }
     }
-    if (resource->vk_image != VK_NULL_HANDLE && device->vk_DestroyImage) {
-        device->vk_DestroyImage(device->vk_dev, resource->vk_image, NULL);
-        resource->vk_image = VK_NULL_HANDLE;
-    }
-    if (resource->vk_memory != VK_NULL_HANDLE && device->vk_FreeMemory) {
-        device->vk_FreeMemory(device->vk_dev, resource->vk_memory, NULL);
+    /* f681: a zero-copy resource BORROWSED the framebuffer's image/memory - those must
+     * not be destroyed here (the framebuffer owns them).  Only the normal image the
+     * resource had created is released. */
+    if (resource->fb_borrowed) {
+        resource->vk_image  = VK_NULL_HANDLE;
         resource->vk_memory = VK_NULL_HANDLE;
+    } else {
+        if (resource->vk_image != VK_NULL_HANDLE && device->vk_DestroyImage) {
+            device->vk_DestroyImage(device->vk_dev, resource->vk_image, NULL);
+            resource->vk_image = VK_NULL_HANDLE;
+        }
+        if (resource->vk_memory != VK_NULL_HANDLE && device->vk_FreeMemory) {
+            device->vk_FreeMemory(device->vk_dev, resource->vk_memory, NULL);
+            resource->vk_memory = VK_NULL_HANDLE;
+        }
+    }
+    if (resource->zc_spare_image != VK_NULL_HANDLE && device->vk_DestroyImage) {
+        device->vk_DestroyImage(device->vk_dev, resource->zc_spare_image, NULL);
+        resource->zc_spare_image = VK_NULL_HANDLE;
+    }
+    if (resource->zc_spare_memory != VK_NULL_HANDLE && device->vk_FreeMemory) {
+        device->vk_FreeMemory(device->vk_dev, resource->zc_spare_memory, NULL);
+        resource->zc_spare_memory = VK_NULL_HANDLE;
+    }
+    if (resource->fb_borrowed) {
+        resource->fb_borrowed = FALSE;
+        if (device->elish_fb_zc_used > 0u)
+            device->elish_fb_zc_used--;
+        resource->fb_slot = -1;
     }
     if (resource->is_resident && resource->base.hKMAllocation != 0) {
         a650_evict(device, resource->base.hKMAllocation);

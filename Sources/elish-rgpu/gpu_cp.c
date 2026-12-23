@@ -67,6 +67,12 @@
 #define UCHE_CACHE_WAYS             0x0E17u
 #define UCHE_FILTER_CNTL            0x0E18u
 #define UCHE_CLIENT_PF              0x0E19u
+#define UCHE_GMEM_RANGE_MIN         0x0E0Bu
+#define UCHE_GMEM_RANGE_MAX         0x0E0Du
+#define RBBM_NC_MODE_CNTL           0x0534u
+#define RB_NC_MODE_CNTL             0x8E08u
+#define SP_NC_MODE_CNTL             0xAE02u
+#define TPL1_NC_MODE_CNTL           0xB604u
 #define GBIF_QSB_SIDE0              0x3C03u
 #define GBIF_HALT                   0x3C45u
 #define RBBM_SECVID_TRUST_CNTL      0xF400u
@@ -681,6 +687,22 @@ BOOLEAN GpuCpRun(GMU_LOG log, PVOID logContext, volatile UCHAR *smmuMmio)
     GpuWrite(&cp, CP_AHB_CNTL, 0x1);
     GpuWrite(&cp, RBBM_PERFCTR_CNTL, 0x1);
     GpuWrite(&cp, UCHE_MODE_CNTL, 0x00600000u);
+    // Ported from dby-gpu-v2 (A650 / SM8250 Kona, verified on DBY-W09): 1 MiB GMEM window
+    // 0x00100000..0x001FFFFF and UBWC 3.0 NC_MODE_CNTL values (Linux a6xx_gpu.c
+    // a6xx_set_ubwc_config with HBB=16).  Turnip only uses GMEM / UBWC when asked to
+    // (ELISH_TU_GMEM=1 / ELISH_TU_UBWC=1); the window itself is harmless otherwise.
+    GpuWrite64(&cp, UCHE_GMEM_RANGE_MIN, 0x00100000ull);
+    GpuWrite64(&cp, UCHE_GMEM_RANGE_MAX, 0x001FFFFFull);
+    GpuWrite(&cp, RBBM_NC_MODE_CNTL, 0x00000001u);
+    GpuWrite(&cp, RB_NC_MODE_CNTL,   0x00000816u);
+    GpuWrite(&cp, TPL1_NC_MODE_CNTL, 0x00000006u);
+    GpuWrite(&cp, SP_NC_MODE_CNTL,   0x00000026u);
+    log(logContext, "cp rb_nc_mode_cntl readback", GpuRead(&cp, RB_NC_MODE_CNTL));
+    // f672 (2026-12-21): this reads back 0 on the A650 and that is expected - the GMEM
+    // window is an A5xx feature and is not implemented on A6xx (see the comment at the
+    // post-zap write below).  The UBWC 3.0 NC_MODE_CNTL registers above are the ones that
+    // actually matter on this chip, and they do read back.
+    log(logContext, "cp uche_gmem_min init readback", GpuRead(&cp, UCHE_GMEM_RANGE_MIN));
     GpuWrite(&cp, RBBM_INTERFACE_HANG_INT_CNTL, 0x401FFFFFu);
     GpuWrite(&cp, UCHE_CLIENT_PF, 0x1);
     GpuWrite(&cp, CP_APRIV_CNTL, 0x6E);
@@ -779,6 +801,21 @@ BOOLEAN GpuCpRun(GMU_LOG log, PVOID logContext, volatile UCHAR *smmuMmio)
                 GpuRead(&cp, RBBM_SECVID_TRUST_CNTL));
         }
         log(logContext, ok ? "GPU LEFT SECURE MODE" : "zap path failed, fills skipped", ok);
+        if (ok) {
+            // f672 (2026-12-21): the old comment here claimed that a650_zap.elf /
+            // CP_SET_SECURE_MODE(0) clears UCHE_GMEM_RANGE_MIN/MAX (0x0E0B..0x0E0E).
+            // That is not what happens: GMEM is an A5xx (A540/A550) feature and the A650
+            // does not implement the GMEM window at all - the register reads back 0 both
+            // before and after the zap.  Mesa's a6xx.xml still lists the two reg64
+            // (variants="A6XX-A7XX"), but the hardware ignores the writes.
+            // The writes are kept (harmless, and they document the intended window), but
+            // nothing on A650 depends on them: Turnip's A6xx UBWC compression path does
+            // not use the GMEM window either.  Do NOT enable ELISH_TU_GMEM on this chip.
+            GpuWrite64(&cp, UCHE_GMEM_RANGE_MIN, 0x00100000ull);
+            GpuWrite64(&cp, UCHE_GMEM_RANGE_MAX, 0x001FFFFFull);
+            KeMemoryBarrier();
+            log(logContext, "cp uche_gmem_min post-zap readback", GpuRead(&cp, UCHE_GMEM_RANGE_MIN));
+        }
     }
 
     // ---- first render (v0.36, reworked in v0.37).  A 64x64 solid fill with the 2D engine

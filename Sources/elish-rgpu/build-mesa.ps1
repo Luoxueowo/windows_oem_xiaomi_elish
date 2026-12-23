@@ -662,6 +662,34 @@ if ($BuildDxvk) {
     $makeUmd = Join-Path $dxvkUmd 'Makefile'
     if (-not (Test-Path -LiteralPath $makeUmd)) { throw "DXVK UMD Makefile missing: $makeUmd" }
 
+    # f674 (2026-12-21): guard against a stale-object mix that silently changes a struct
+    # layout.  The UMD Makefile must generate per-object .d files (-MMD -MP) so that a
+    # header edit rebuilds exactly the objects that include it.  Without that, editing e.g.
+    # thirdparty/triton/triton.h (TRITON_DEVICE is the first member of A650D11Device)
+    # left the untouched objects on the old layout: the linked driver then had the
+    # A650D11Device.retired_head list pointer at two different offsets and the driver
+    # crashed in a650_reap_retired_vk with an access violation.  Two checks:
+    #   1) the Makefile has to ask the compiler for dependency files;
+    #   2) any object file that has no .d next to it comes from a build without
+    #      dependency tracking and is removed, so it can never be linked in.
+    $makeText = Get-Content -LiteralPath $makeUmd -Raw
+    if ($makeText -notmatch '-MMD' -or $makeText -notmatch '-MP') {
+        throw ("DXVK UMD Makefile has no header dependency tracking (-MMD -MP). " +
+               "Refusing to build: a header change would silently mix object files with " +
+               "different struct layouts.  See Sources/elish-rgpu/README.md (构建注意事项).")
+    }
+    foreach ($item in $selectedDxvkBuilds) {
+        $objRoot = Join-Path $mesaDirectory ("build-dxvk-$($item.Arch)")
+        if (Test-Path -LiteralPath $objRoot) {
+            Get-ChildItem -LiteralPath $objRoot -Recurse -Filter '*.o' -File -ErrorAction SilentlyContinue |
+                Where-Object { -not (Test-Path -LiteralPath ($_.FullName -replace '\.o$', '.d')) } |
+                ForEach-Object {
+                    Write-Host ("Removing object without dependency file (stale layout risk): " + $_.FullName)
+                    Remove-Item -LiteralPath $_.FullName -Force
+                }
+        }
+    }
+
     foreach ($item in $selectedDxvkBuilds) {
         $buildDirRelative = "../mesa/build-dxvk-$($item.Arch)"
         $makeArgs = @(

@@ -54,6 +54,14 @@ extern ULONG g_HfiDdrLevel;     // Q1b: 0 = bw table "off" only, 1 = + DDR level
 /* KMD v2 compatibility surface. These routines expose Elish's existing fixed HFI OPP
  * without starting a DCVS worker or changing the verified GMU power/clock sequence. */
 ULONG GmuHfiGetCurrentFreqKhz(VOID);
+
+// f670 (2026-12-21): the GPU performance level that was actually voted (see gmu_hfi.c).
+// The level is picked from the registry (GpuPerfKhz) and falls back one step down when the
+// GMU refuses the vote, so the frequency that ends up running is not known before the
+// vote; these two calls report it.
+VOID  GmuHfiSetPerfRequestKhz(ULONG khz);
+ULONG GmuHfiGetPerfKhz(VOID);
+ULONG GmuHfiGetPerfIndex(VOID);
 VOID GmuDcvsNotifySubmit(VOID);
 VOID GmuDcvsNotifyFState(ULONG FState);
 VOID GmuDcvsSetSuspended(BOOLEAN Suspended);

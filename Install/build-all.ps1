@@ -203,7 +203,8 @@ $Drivers = @(
     @{ OutName = "13_elish-usb-inbox"; Name = "elish-usb-inbox"; Proj = $null;                    Sys = $null;                Infs = @("elishusb.inf", "elishhid.inf", "elishnet.inf"); UseMakeCat = $true },
     @{ OutName = "14_elish-null";      Name = "elish-null";      Proj = $null;                    Sys = $null;                Infs = @("elish-null.inf"); UseMakeCat = $false },
     @{ OutName = "15_elish-rtc";       Name = "elish-rtc";       Proj = "elish-rtc.vcxproj";      Sys = "elish-rtc.sys";      Infs = @(); UseMakeCat = $false },
-    @{ OutName = "16_elish-rgpu";      Name = "elish-rgpu";      Proj = $null;                    Sys = $null;                Infs = @(); UseMakeCat = $false; Custom = $true }
+    @{ OutName = "16_elish-rgpu";      Name = "elish-rgpu";      Proj = $null;                    Sys = $null;                Infs = @(); UseMakeCat = $false; Custom = $true },
+    @{ OutName = "17_elish-venus";     Name = "elish-venus";     Proj = "elish-venus.vcxproj";    Sys = "elish-venus.sys";    Infs = @("elish-venus.inf"); UseMakeCat = $false }
 )
 
 # Remove stale output dirs while preserving standalone packages not listed in $Drivers.

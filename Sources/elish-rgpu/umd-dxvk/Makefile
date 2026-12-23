@@ -348,23 +348,43 @@ $(BUILD_DIR)/dxvk-dxgi.a: $(DXGI_OBJS)
 
 UMD_HEADERS := $(wildcard *.h)
 
-$(BUILD_DIR)/%.o: %.c $(UMD_HEADERS) | $(BUILD_DIR)
-	$(CC) $(CFLAGS) -c -o $@ $<
+# f672 (2026-12-21): real header dependency tracking.
+#
+# The old rules listed only $(wildcard *.h) (the top level headers) as prerequisites and
+# the triton/*.o rule had none at all.  Editing a header under thirdparty/triton (or a
+# header that a top level header includes) therefore did NOT rebuild the objects that
+# use it: the new objects were linked against stale ones that had a different struct
+# layout.  The symptom was a NULL-pointer crash in a650_reap_retired_vk, which walks the
+# A650D11Device.retired_head list: the list head lives in A650D11Device, which starts
+# with TRITON_DEVICE, so growing TRITON_DEVICE moved the field and the two halves of the
+# driver disagreed about where it was.
+#
+# -MMD -MP makes the compiler emit one .d per object listing every header it read; the
+# -include below feeds them back to make, so any header edit rebuilds exactly the
+# objects that depend on it.
+DEPFLAGS := -MMD -MP
 
-$(BUILD_DIR)/%.o: %.cpp $(UMD_HEADERS) | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) -c -o $@ $<
+$(BUILD_DIR)/%.o: %.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(DEPFLAGS) -c -o $@ $<
+
+$(BUILD_DIR)/%.o: %.cpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(DEPFLAGS) -c -o $@ $<
 
 $(BUILD_DIR)/triton/%.o: thirdparty/triton/%.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c -o $@ $<
+	$(CC) $(CFLAGS) $(DEPFLAGS) -c -o $@ $<
+
+ALL_UMD_DEPS := $(UMD_C_OBJS:.o=.d) $(UMD_CXX_OBJS:.o=.d) $(TRITON_OBJS:.o=.d) \
+                 $(DXVK_OBJS:.o=.d) $(D3D11_OBJS:.o=.d) $(DXGI_OBJS:.o=.d)
+-include $(ALL_UMD_DEPS)
 
 $(BUILD_DIR)/%.o: $(DXVK_PATH)/%.cpp $(DXVK_SHADER_HEADERS) $(BUILD_DIR)/version.h $(BUILD_DIR)/buildenv.h | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -c -o $@ $<
+	$(CXX) $(CXXFLAGS) $(DEPFLAGS) -c -o $@ $<
 
 $(BUILD_DIR)/%.o: $(DXVK_PATH)/%.c $(DXVK_SHADER_HEADERS) $(BUILD_DIR)/version.h $(BUILD_DIR)/buildenv.h | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c -o $@ $<
+	$(CC) $(CFLAGS) $(DEPFLAGS) -c -o $@ $<
 
 $(BUILD_DIR)/%.h: $(DXVK_PATH)/%.comp | $(BUILD_DIR)
 	@mkdir -p $(dir $@)

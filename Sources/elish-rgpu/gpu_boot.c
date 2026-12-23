@@ -630,6 +630,248 @@ static VOID EbStartDdr(VOID)
     }
 }
 
+// ---- CPU / L3 clocks through the SM8250 EPSS perf-state registers ---------------------------
+// Port of WOA-AT-ELISH's elishclk (elish-clk/clk.c) and dby-gpu-v2's dby_epss.h into the KMD:
+// on this tablet the boot firmware leaves the big cores at their minimum, and under
+// QualcommPEP (CpuPerformanceEnable=0) nothing else scales them.  Linux drives the same
+// "epss" register block directly (drivers/cpufreq/qcom-cpufreq-hw.c, kona.dtsi):
+//   +0x000 enable, +0x0B0 DCVS ctrl (bit 0 = per-core perf state),
+//   +0x100 + 4*i frequency LUT (bits 31:30 source, 7:0 L value, kHz = 19.2 MHz * L when
+//   source != 0 else 300 MHz), +0x320 perf state index (one register per core +4*c when
+//   per-core).  Domains: L3 0x18590000, silver 0x18591000 (cpu0-3), gold 0x18592000 (cpu4-6),
+//   prime 0x18593000 (cpu7).
+// Registry (Services\elishrgpu\Parameters):
+//   CpuClk        0 = log only, 1 = apply (default 1)
+//   ApplyDelaySec seconds after boot before the first write (default 12, max 300)
+//   L3Mhz / CpuSilverMhz / CpuGoldMhz / CpuPrimeMhz target MHz (default 1612 / 1804 / 2419 /
+//   2361, 0 = highest LUT entry).  The write is raise-only: a perf-state register whose
+//   current frequency is already >= the target is left untouched, so a firmware that already
+//   booted at a high clock is never down-clocked.  The EPSS hardware DCVS / LMh limiter stays
+//   active; there is no software thermal governor here (same as elishclk).
+#define EPSS_REG_ENABLE     0x000u
+#define EPSS_REG_DCVS       0x0B0u
+#define EPSS_REG_LUT        0x100u
+#define EPSS_REG_PERF       0x320u
+#define EPSS_MAX_LUT        40u
+#define EPSS_XO_KHZ         19200u
+#define EB_CLK_DOMAINS      4u
+
+typedef struct _EB_CLK_DOMAIN {
+    const CHAR *name;
+    ULONG64 pa;
+    PCWSTR param;
+    ULONG defMhz;
+    ULONG cores;
+    volatile UCHAR *base;
+    ULONG lutKhz[EPSS_MAX_LUT];
+    ULONG lutCnt;
+} EB_CLK_DOMAIN;
+
+static EB_CLK_DOMAIN g_clkDom[EB_CLK_DOMAINS] = {
+    { "cpuclk: l3",     0x18590000ull, L"L3Mhz",        1612u, 1u, NULL, {0}, 0u },
+    { "cpuclk: silver", 0x18591000ull, L"CpuSilverMhz", 1804u, 4u, NULL, {0}, 0u },
+    { "cpuclk: gold",   0x18592000ull, L"CpuGoldMhz",   2419u, 3u, NULL, {0}, 0u },
+    { "cpuclk: prime",  0x18593000ull, L"CpuPrimeMhz",  2361u, 1u, NULL, {0}, 0u },
+};
+static PVOID g_ebCpuClkThread;
+// EgLog keeps the tag pointer (it is formatted later by the log flush), so every note needs
+// its own buffer: a single static tag made every cpuclk line show the last tag.
+static CHAR g_clkTag[64][48];
+static volatile LONG g_clkTagNext;
+
+static VOID EbClkLog(const CHAR *dom, const CHAR *what, ULONG64 value)
+{
+    ULONG u = 0u, slot = (ULONG)InterlockedIncrement(&g_clkTagNext) & 63u;
+    CHAR *tag = g_clkTag[slot];
+
+    while (*dom != 0 && u < 12u) tag[u++] = *dom++;
+    tag[u++] = ' ';
+    while (*what != 0 && u < 46u) tag[u++] = *what++;
+    tag[u] = 0;
+    EbNote(tag, value);
+}
+
+static ULONG EbClkStateCount(EB_CLK_DOMAIN *d)
+{
+    ULONG ctrl = EbRd(d->base, EPSS_REG_DCVS);
+
+    return (ctrl & 1u) ? d->cores : 1u;
+}
+
+static VOID EbClkReadDomain(EB_CLK_DOMAIN *d)
+{
+    PHYSICAL_ADDRESS pa;
+    ULONG i, prev = 0u, en, ctrl, n, s;
+
+    pa.QuadPart = (LONGLONG)d->pa;
+    d->base = (volatile UCHAR *)MmMapIoSpaceEx(pa, PAGE_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
+    if (d->base == NULL) {
+        EbClkLog(d->name, "map failed", 0);
+        return;
+    }
+    en = EbRd(d->base, EPSS_REG_ENABLE);
+    ctrl = EbRd(d->base, EPSS_REG_DCVS);
+    EbClkLog(d->name, "enable / dcvs ctrl (per-core = bit0)", ((ULONG64)en << 32) | ctrl);
+    d->lutCnt = 0u;
+    for (i = 0u; i < EPSS_MAX_LUT; i++) {
+        ULONG v = EbRd(d->base, EPSS_REG_LUT + 4u * i);
+        ULONG src = v >> 30, lval = v & 0xFFu;
+        ULONG khz = src ? (EPSS_XO_KHZ * lval) : 300000u;
+
+        if (i > 0u && khz == prev) {
+            break;
+        }
+        d->lutKhz[i] = khz;
+        d->lutCnt = i + 1u;
+        prev = khz;
+    }
+    EbClkLog(d->name, "lut count / top khz / bottom khz",
+             ((ULONG64)d->lutCnt << 48) |
+             ((ULONG64)(d->lutCnt ? d->lutKhz[d->lutCnt - 1u] : 0u) << 24) |
+             (ULONG64)(d->lutCnt ? d->lutKhz[0] : 0u));
+    n = EbClkStateCount(d);
+    for (i = 0u; i < n; i++) {
+        s = EbRd(d->base, EPSS_REG_PERF + 4u * i);
+        EbClkLog(d->name, "perf state now (idx / khz)",
+                 ((ULONG64)s << 32) | ((s < d->lutCnt) ? d->lutKhz[s] : 0u));
+    }
+}
+
+static VOID EbClkApplyDomain(EB_CLK_DOMAIN *d)
+{
+    ULONG mhz, i, idx = MAXULONG, n, ctrl;
+    BOOLEAN raised = FALSE;
+
+    if (d->base == NULL || d->lutCnt == 0u) {
+        return;
+    }
+    mhz = EbParamRead(d->param, d->defMhz);
+    if (mhz == 0u) {
+        /* 0 = the highest frequency this domain's LUT offers */
+        for (i = 0u; i < d->lutCnt; i++) {
+            if (idx == MAXULONG || d->lutKhz[i] > d->lutKhz[idx]) {
+                idx = i;
+            }
+        }
+    } else {
+        for (i = 0u; i < d->lutCnt; i++) {
+            if (d->lutKhz[i] / 1000u <= mhz && (idx == MAXULONG || d->lutKhz[i] > d->lutKhz[idx])) {
+                idx = i;
+            }
+        }
+        if (idx == MAXULONG) {
+            EbClkLog(d->name, "no lut entry <= target mhz", mhz);
+            return;
+        }
+    }
+    n = EbClkStateCount(d);
+    ctrl = EbRd(d->base, EPSS_REG_DCVS);
+    UNREFERENCED_PARAMETER(ctrl);
+    EbClkLog(d->name, "target idx / mhz", ((ULONG64)idx << 32) | (d->lutKhz[idx] / 1000u));
+    for (i = 0u; i < n; i++) {
+        ULONG cur = EbRd(d->base, EPSS_REG_PERF + 4u * i);
+        ULONG curKhz = (cur < d->lutCnt) ? d->lutKhz[cur] : 0u;
+
+        if (curKhz >= d->lutKhz[idx]) {
+            continue;                       // raise-only: never down-clock the firmware's choice
+        }
+        EbWr(d->base, EPSS_REG_PERF + 4u * i, idx);
+        raised = TRUE;
+    }
+    if (raised) {
+        KeMemoryBarrier();
+    }
+    for (i = 0u; i < n; i++) {
+        ULONG s = EbRd(d->base, EPSS_REG_PERF + 4u * i);
+        EbClkLog(d->name, "perf state after (idx / khz)",
+                 ((ULONG64)s << 32) | ((s < d->lutCnt) ? d->lutKhz[s] : 0u));
+    }
+}
+
+static KSTART_ROUTINE EbCpuClkThreadBody;
+
+static VOID EbCpuClkThreadBody(PVOID Context)
+{
+    LARGE_INTEGER second;
+    ULONG i, delay = EbParamRead(L"ApplyDelaySec", 12u);
+    BOOLEAN apply = EbParamRead(L"CpuClk", 1u) != 0u, applied = FALSE, late = FALSE;
+
+    UNREFERENCED_PARAMETER(Context);
+    second.QuadPart = -10000000ll;
+    if (delay > 300u) {
+        delay = 300u;
+    }
+    EbNote("cpuclk: CpuClk (0 log only, 1 apply) / ApplyDelaySec", ((ULONG64)apply << 32) | delay);
+    for (i = 0u; i < EB_CLK_DOMAINS; i++) {
+        EbClkReadDomain(&g_clkDom[i]);
+    }
+    for (;;) {
+        ULONG up;
+
+        if (KeWaitForSingleObject(&g_ebStop, Executive, KernelMode, FALSE, &second) == STATUS_SUCCESS) {
+            break;
+        }
+        up = (ULONG)(KeQueryInterruptTime() / 10000000ull);
+        if (!applied && up >= delay) {
+            applied = TRUE;
+            if (apply) {
+                EbNote("cpuclk: apply at uptime s", up);
+                for (i = 0u; i < EB_CLK_DOMAINS; i++) {
+                    EbClkApplyDomain(&g_clkDom[i]);
+                }
+            } else {
+                EbNote("cpuclk: CpuClk = 0, EPSS left as the firmware set it", 0);
+            }
+        }
+        if (applied && !late && up >= delay + 75u) {
+            late = TRUE;
+            EbNote("cpuclk: recheck at uptime s", up);
+            for (i = 0u; i < EB_CLK_DOMAINS; i++) {
+                EB_CLK_DOMAIN *d = &g_clkDom[i];
+                ULONG k, n;
+
+                if (d->base == NULL) {
+                    continue;
+                }
+                n = EbClkStateCount(d);
+                for (k = 0u; k < n; k++) {
+                    ULONG s = EbRd(d->base, EPSS_REG_PERF + 4u * k);
+                    EbClkLog(d->name, "recheck perf state (idx / khz)",
+                             ((ULONG64)s << 32) | ((s < d->lutCnt) ? d->lutKhz[s] : 0u));
+                }
+            }
+        }
+        if (late) {
+            break;
+        }
+    }
+    for (i = 0u; i < EB_CLK_DOMAINS; i++) {
+        if (g_clkDom[i].base != NULL) {
+            MmUnmapIoSpace((PVOID)g_clkDom[i].base, PAGE_SIZE);
+            g_clkDom[i].base = NULL;
+        }
+    }
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+static VOID EbStartCpuClk(VOID)
+{
+    HANDLE h;
+    OBJECT_ATTRIBUTES oa;
+
+    if (EbParamRead(L"CpuClkThread", 1) == 0) {
+        EbNote("cpuclk: thread off (CpuClkThread = 0)", 0);
+        return;
+    }
+    InitializeObjectAttributes(&oa, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (NT_SUCCESS(PsCreateSystemThread(&h, THREAD_ALL_ACCESS, &oa, NULL, NULL, EbCpuClkThreadBody, NULL))) {
+        (VOID)ObReferenceObjectByHandle(h, SYNCHRONIZE, *PsThreadType, KernelMode, &g_ebCpuClkThread, NULL);
+        ZwClose(h);
+    } else {
+        EbNote("cpuclk: thread not started", 0);
+    }
+}
+
 // ---- the bring-up thread ------------------------------------------------------------------
 static BOOLEAN EbPepDecoupled(VOID)
 {
@@ -658,6 +900,7 @@ static VOID EbBootThread(PVOID Context)
 
     UNREFERENCED_PARAMETER(Context);
     second.QuadPart = -10000000ll;
+    EbStartCpuClk();
     self = EbParamRead(L"SelfBringup", 1);
     EbNote("boot: SelfBringup (0 never, 1 auto, 2 always)", self);
     EbNote("boot: pep says decoupled this boot", EbPepDecoupled());
@@ -705,10 +948,12 @@ static VOID EbBootThread(PVOID Context)
         EbNote("boot: firmware never readable, no bring-up", 0);
         goto out;
     }
-    // The PEP only ever ran GmuRunOnce ~38 s after boot (GMU_RUN_PASS 5).  Earlier has never been
-    // tried, so B1 keeps that: wait until the uptime reaches BringupDelaySec (default 35, max 300).
+    // The old PEP only ever ran GmuRunOnce ~38 s after boot; that left the GPU offline while DWM
+    // presented its first frames (and went idle), so DisplayEnable=1 stayed black on 6 GB units.
+    // GmuRunOnce now starts as soon as the driver is loaded (BringupDelaySec default 0) and its
+    // diagnostic monitor sleeps are short, so the GPU is attached before DWM starts (~6 s).
     {
-        ULONG delay = EbParamRead(L"BringupDelaySec", 35);
+        ULONG delay = EbParamRead(L"BringupDelaySec", 0);
         ULONG64 want;
 
         if (delay > 300u) {
@@ -726,6 +971,18 @@ static VOID EbBootThread(PVOID Context)
     // Q1b: GmuDdrVote 1 = DDR level in the GMU bandwidth table (no apps RSC TCS), 0 / missing = off.
     g_HfiDdrLevel = (EbParamRead(L"GmuDdrVote", 0) == 1u) ? 1u : 0u;
     EbNote("boot: GmuDdrVote (Q1b, 1 = DDR through the GMU)", g_HfiDdrLevel);
+    // f670 (2026-12-21): the GPU frequency to vote.  670 MHz is the top of this tablet's
+    // own device tree OPP table (opp-supported-hw 0xa); 587 MHz is offered on three of the
+    // four speed bins.  The GMU refuses a level it cannot serve and the vote then falls
+    // back one level down, so 670 is the default and 525/587/0 can be forced here.
+    {
+        ULONG khz = EbParamRead(L"GpuPerfKhz", 670000u);
+        if (khz == 0u) {
+            khz = 525000u;
+        }
+        GmuHfiSetPerfRequestKhz(khz);
+        EbNote("boot: GpuPerfKhz requested", khz);
+    }
     EbNote("boot: GmuRunOnce start", 0);
     ok = GmuRunOnce(EbGmuLog, NULL);
     EbNote("boot: GmuRunOnce done (1 = ok)", ok);
@@ -792,6 +1049,11 @@ VOID EgBootStop(VOID)
         (VOID)KeWaitForSingleObject(g_ebDdrThread, Executive, KernelMode, FALSE, NULL);
         ObDereferenceObject(g_ebDdrThread);
         g_ebDdrThread = NULL;
+    }
+    if (g_ebCpuClkThread != NULL) {
+        (VOID)KeWaitForSingleObject(g_ebCpuClkThread, Executive, KernelMode, FALSE, NULL);
+        ObDereferenceObject(g_ebCpuClkThread);
+        g_ebCpuClkThread = NULL;
     }
     if (g_gmuFile != NULL) {
         ZwClose(g_gmuFile);

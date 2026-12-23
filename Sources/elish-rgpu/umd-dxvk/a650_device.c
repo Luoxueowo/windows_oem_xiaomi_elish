@@ -529,6 +529,7 @@ VOID APIENTRY a650_destroy_device(D3D10DDI_HDEVICE hDevice) {
         if (device->base.pBlitPS)      { ID3D11PixelShader_Release(device->base.pBlitPS);       device->base.pBlitPS = NULL; }
         if (device->pBlitPSRot)        { ID3D11PixelShader_Release(device->pBlitPSRot);         device->pBlitPSRot = NULL; }
         if (device->base.pBlitSampler) { ID3D11SamplerState_Release(device->base.pBlitSampler); device->base.pBlitSampler = NULL; }
+        if (device->base.pBlitSamplerPoint) { ID3D11SamplerState_Release(device->base.pBlitSamplerPoint); device->base.pBlitSamplerPoint = NULL; }
         if (device->base.pBlitCB)      { ID3D11Buffer_Release(device->base.pBlitCB);            device->base.pBlitCB = NULL; }
         if (device->base.pPresentFence) {
             ID3D11Fence_Release(device->base.pPresentFence);

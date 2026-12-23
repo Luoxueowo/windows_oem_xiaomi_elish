@@ -199,6 +199,10 @@ typedef struct TRITON_DEVICE {
     ID3D11VertexShader             *pBlitVS;
     ID3D11PixelShader              *pBlitPS;
     ID3D11SamplerState             *pBlitSampler;
+    /* f671 (2026-12-21): point sampler for the 1:1 blits (the present path copies the
+     * whole panel every frame).  A 1:1 copy reads exactly one texel per pixel, so the
+     * bilinear filter of pBlitSampler only costs four texture fetches instead of one. */
+    ID3D11SamplerState             *pBlitSamplerPoint;
     ID3D11Buffer                   *pBlitCB;
     BOOL                            blitInitFailed;
 } TRITON_DEVICE, *PTRITON_DEVICE;

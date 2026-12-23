@@ -12,9 +12,9 @@
 windows_oem_xiaomi_elish/
 ├── README.md                              # 项目总览、硬件适配矩阵与技术架构说明
 ├── Mu-Silicium/                           # Mu-Silicium UEFI 平台包、DTB 与 ACPI DSDT.aml
-├── Sources/                               # 13 个独立 WDK ARM64 驱动源码（含硬件拓扑/原理/日志说明）
+├── Sources/                               # 14 个独立 WDK ARM64 驱动源码（含硬件拓扑/原理/日志说明）
 ├── Platform/
-│   ├── Drivers/                           # 01–16 按优先级排列的驱动包（含 03_WLAN_QCA6390 与 ElishTestDriverCert.cer）
+│   ├── Drivers/                           # 01–17 按优先级排列的驱动包（含 03_WLAN_QCA6390 与 ElishTestDriverCert.cer）
 │   ├── Extensions/
 │   │   ├── Firmware/System32_drivers/     # 已配套 ADSP/SLPI/CS35L41/QCA6390_BT/NT36523 等固件
 │   │   └── Scripts/                       # 背光、电池、OTG、GPS、手电筒、GPU 与 A/B 槽位脚本
@@ -49,7 +49,8 @@ windows_oem_xiaomi_elish/
 | **USB 外设与网络共享** | ✅ 已适配 | `13_elish-usb-inbox` | 收件箱 INF 绑定 Hub / U 盘 / USB HID / Android RNDIS & NCM |
 | **设备管理器无感叹号** | ✅ 已适配 | `14_elish-null` | 空驱动匹配 45 个未使用的平台占位 ACPI ID |
 | **PM8150 硬件 RTC 校时** | ✅ 已适配 | `15_elish-rtc` | 内核态读取 `PM8150` 硬件秒计数器并在开机时自动校准 UTC 时间，支持自动学习偏移量（零脚本） |
-| **Adreno 650 WDDM 渲染驱动** | 🔧 调试中 | `16_elish-rgpu` + DXVK D3D11 / Turnip | WDDM KMD、MSM Escape/BO/Syncobj、DXVK D3D11 UMD 与 Turnip Vulkan ICD；安装后默认采用 `DisplayEnable = 0`（Render-Only 仅渲染加速），通过 `elish-gpu.ps1 display-on` 开启 WDDM 桌面接管, 目前仍处于调试阶段（6G内存版本存在闪屏或黑屏现象）。 |
+| **Adreno 650 WDDM 渲染驱动** | 🔧 调试中 | `16_elish-rgpu` + DXVK D3D11 / Turnip | WDDM KMD、MSM Escape/BO/Syncobj、DXVK D3D11 UMD 与 Turnip Vulkan ICD；安装后默认采用 `DisplayEnable = 0`（Render-Only 仅渲染加速），通过 `elish-gpu.ps1 display-on` 开启 WDDM 桌面接管, 目前仍处于调试阶段（DWM存在重启现象）。 |
+| ***Adreno 650 视频硬解驱动** | 🔧 调试中 | `17_elish-venus — Venus（IRIS2 / HFI v6xx） | 目前仍处于调试阶段，具体参阅elish-venus源码目录说明文档 |
 
 
 ---
@@ -58,7 +59,7 @@ windows_oem_xiaomi_elish/
 
 | 硬件模块 | 当前状态 | 技术难点与阻塞原因 |
 |---|---|---|
-| **Adreno 650 WDDM 显示输出 (`17_elish-rgpu`)** | 🔧 调试中 | 安装后默认采用 `DisplayEnable = 0`（Render-Only 仅渲染加速），通过 `elish-gpu.ps1 display-on` 开启 WDDM 桌面接管, 目前仍处于调试阶段（6G内存版本存在闪屏或黑屏现象）。 |
+| **Adreno 650 WDDM 显示输出 (`16_elish-rgpu`)** | 🔧 调试中 | 安装后默认采用 `DisplayEnable = 0`（Render-Only 仅渲染加速），通过 `elish-gpu.ps1 display-on` 开启 WDDM 桌面接管, 目前仍处于调试阶段（DWM存在现象）。 |
 | **侧边指纹 (`Goodix GF3626`)** | ⏸ 暂缓 | 指纹 SPI 位于 TrustZone，依赖 `QSEECom` SMC 调用与闭源 `gfenu` TA，且需实现 Windows Hello (WBDI/WBF) 适配器；错误的 SMC/TLMM 操作会触发系统硬重启。 |
 | **前后摄像头** | ❌ 未适配 | Windows ARM64 缺少 SM8250 CamSS / ISP / 图像传感器内核驱动框架。 |
 

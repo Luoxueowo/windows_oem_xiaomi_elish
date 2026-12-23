@@ -1,0 +1,60 @@
+[Version]
+Signature="$WINDOWS NT$"
+Class=SYSTEM
+ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider=%Mfg%
+DriverVer = 12/21/2026,26.1221.2133.34
+CatalogFile=elish-venus.cat
+PnpLockdown=1
+
+[SourceDisksNames]
+1=%Disk%,,,""
+
+[SourceDisksFiles]
+elish-venus.sys=1
+
+[DestinationDirs]
+; 13 = %SystemRoot%\System32 - it has to match ServiceBinary below, otherwise InfVerif
+; rejects the package (error 2084: the service binary must reference a CopyFiles file).
+DefaultDestDir = 13
+ElishVenus.Files = 13
+
+[Manufacturer]
+%Mfg% = ElishVenus.Models, NTarm64.10.0...19041
+
+[ElishVenus.Models.NTarm64.10.0...19041]
+%DeviceDesc% = ElishVenus_Inst, ROOT\ELISHVENUS
+
+; f675: the install section must NOT carry a ".NT" suffix - that form is only used by
+; Windows Setup, so on a running Windows 11 its CopyFiles / AddService directives are
+; never executed and the root-enumerated device is not created at all.
+[ElishVenus_Inst]
+FeatureScore = F8
+CopyFiles    = ElishVenus.Files
+AddReg       = ElishVenus_AddReg
+
+[ElishVenus.Files]
+elish-venus.sys
+
+; The user mode side talks to the driver through \\.\QcomIris (the QcomIris compatible
+; contract in win_iris_ioctl.h), so the device interface is exposed as a file system
+; object for every user.
+[ElishVenus_AddReg]
+HKR,,Security,%SDDL%
+
+[ElishVenus_Inst.Services]
+AddService = elish-venus, 0x00000002, ElishVenus_Service
+
+[ElishVenus_Service]
+DisplayName    = %DeviceDesc%
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 0
+ServiceBinary  = %13%\elish-venus.sys
+
+[Strings]
+Mfg="Xiaomi Pad 5 Pro Windows Project"
+Disk="Xiaomi Pad 5 Pro Venus Driver Disk"
+DeviceDesc="Xiaomi Pad 5 Pro Venus Video Decoder"
+SDDL="D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;WD)"
+

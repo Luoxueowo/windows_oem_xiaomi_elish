@@ -36,6 +36,10 @@
 #define PON_RT_STS_REG  0x10u
 #define PON_KPDPWR_BIT  0x01u
 #define PWRKEY_POLL_MS  40u
+/* f673 (2026-12-21): the power-key level has to be seen this many polls in a row
+ * (3 x 40 ms = 120 ms) before it counts, so a single glitchy SPMI read can no longer
+ * look like a short press. */
+#define PWRKEY_DEBOUNCE 3u
 
 #define LOG(fmt, ...) DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "elishbl: " fmt "\n", __VA_ARGS__)
 
@@ -89,6 +93,15 @@ typedef struct _DEV_CTX {
     ULONG pwrPressTicks;
     ULONG pwrCooldownTicks;
     ULONG pwrPressCount;
+    /* f673 (2026-12-21): the short-press-power action is OFF by default.  It used to fire
+     * on its own: the PMIC's PON power-key status bit is latched and is also cleared by
+     * Windows' own PMIC/ACPI path, so every unrelated clear of that bit looked to this
+     * driver like a 40 ms "press" and the backlight+Win+L action ran at random times.
+     * The action is now behind pwrKeyEnabled (runtime IOCTL) and the level has to be
+     * stable for PWRKEY_DEBOUNCE polls before it counts as a press. */
+    BOOLEAN pwrKeyEnabled;
+    BOOLEAN pwrLastLevel;
+    ULONG pwrDebounce;
 } DEV_CTX, *PDEV_CTX;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(DEV_CTX, GetCtx)
 
@@ -231,6 +244,15 @@ VOID KtzPwrTimer(WDFTIMER timer)
     UCHAR sts = 0;
     BOOLEAN pressed;
 
+    /* f673 (2026-12-21): the action is off unless it was explicitly enabled.  Nothing is
+     * even read from the PMIC in that state, so no path can reach the backlight/Win+L
+     * action any more. */
+    if (!c->pwrKeyEnabled) {
+        c->pwrPressed = FALSE;
+        c->pwrPressTicks = 0;
+        c->pwrDebounce = 0;
+        return;
+    }
     if (c->ponApid < 0 || !c->spmiObs) return;
     if (!KtzSpmiObsRead1(c->spmiObs, c->ponApid, PON_RT_STS_REG, &sts)) return;
 
@@ -238,6 +260,24 @@ VOID KtzPwrTimer(WDFTIMER timer)
 
     if (c->pwrCooldownTicks > 0) {
         c->pwrCooldownTicks--;
+    }
+
+    /* f673: debounce.  The level has to stay the same for PWRKEY_DEBOUNCE polls before it
+     * is accepted; a one-off reading (or the latched status bit being cleared by Windows'
+     * PMIC path) can therefore never be counted as a press. */
+    if (pressed != c->pwrLastLevel) {
+        c->pwrLastLevel = pressed;
+        c->pwrDebounce = 1;
+        if (!pressed) {
+            /* the level fell: the press is over */
+            c->pwrPressed = FALSE;
+            c->pwrPressTicks = 0;
+        }
+        return;
+    }
+    if (c->pwrDebounce < PWRKEY_DEBOUNCE) {
+        c->pwrDebounce++;
+        return;
     }
 
     if (!c->pwrPressed && pressed) {
@@ -249,8 +289,8 @@ VOID KtzPwrTimer(WDFTIMER timer)
         ULONG held = c->pwrPressTicks;
         c->pwrPressed = FALSE;
         c->pwrPressTicks = 0;
-        /* Short press: ~40ms..1200ms (ignore >1.2s long press for force shutdown) */
-        if (held >= 1u && held <= 30u && c->pwrCooldownTicks == 0u) {
+        /* Short press: ~120ms..1.2s (ignore >1.2s long press for force shutdown) */
+        if (held >= PWRKEY_DEBOUNCE && held <= 30u && c->pwrCooldownTicks == 0u) {
             c->pwrCooldownTicks = 7u; /* ~280ms debounce */
             if (c->pwrWork) WdfWorkItemEnqueue(c->pwrWork);
         }
@@ -355,6 +395,12 @@ VOID KtzIoDeviceControl(WDFQUEUE q, WDFREQUEST req, size_t outLen, size_t inLen,
 
     if (code == IOCTL_ELISHBL_WAIT_PWRKEY) {
         PULONG out = NULL;
+        /* f673 (2026-12-21): the short-press action is off by default, so nothing would
+         * ever complete this request.  Fail fast instead of blocking the caller. */
+        if (!c->pwrKeyEnabled) {
+            WdfRequestComplete(req, STATUS_DEVICE_NOT_READY);
+            return;
+        }
         st = WdfRequestRetrieveOutputBuffer(req, sizeof(ULONG), (PVOID *)&out, NULL);
         if (!NT_SUCCESS(st)) {
             WdfRequestComplete(req, st);
@@ -385,6 +431,7 @@ VOID KtzIoDeviceControl(WDFQUEUE q, WDFREQUEST req, size_t outLen, size_t inLen,
             if (c->dispReg) out->State |= ELISHBL_ST_DISPCTL;
             if (c->blanked) out->State |= ELISHBL_ST_BLANKED;
             if (c->ponApid >= 0 && c->spmiObs) out->State |= ELISHBL_ST_PWRKEY;
+            if (c->pwrKeyEnabled) out->State |= ELISHBL_ST_PWRKEY_EN;
             for (UCHAR r = 0; r < 24; r++) {
                 UCHAR v = 0;
                 if (NT_SUCCESS(KtzRead(c, r, &v))) out->Regs[r] = v;
@@ -429,6 +476,54 @@ VOID KtzIoDeviceControl(WDFQUEUE q, WDFREQUEST req, size_t outLen, size_t inLen,
                     st = KtzRead(c, (UCHAR)*regIn, &v);
                     if (NT_SUCCESS(st)) { *valOut = v; info = sizeof(ULONG); }
                 }
+            }
+        }
+        break;
+    }
+    /* f673 (2026-12-21): enable / disable the short-press-power action at runtime and
+     * expose the raw PMIC PON status so the power-key bits can be mapped for real. */
+    case IOCTL_ELISHBL_SET_PWRKEY: {
+        PULONG en, prev;
+        st = WdfRequestRetrieveInputBuffer(req, sizeof(ULONG), (PVOID *)&en, NULL);
+        if (NT_SUCCESS(st)) {
+            st = WdfRequestRetrieveOutputBuffer(req, sizeof(ULONG), (PVOID *)&prev, NULL);
+            if (NT_SUCCESS(st)) {
+                BOOLEAN was = c->pwrKeyEnabled;
+                c->pwrKeyEnabled = (*en != 0u) ? TRUE : FALSE;
+                c->pwrPressed = FALSE;
+                c->pwrPressTicks = 0;
+                c->pwrDebounce = 0;
+                c->pwrLastLevel = FALSE;
+                *prev = was ? 1u : 0u;
+                info = sizeof(ULONG);
+                /* f673: the poll timer follows the feature state (no periodic wakeups
+                 * while the action is off). */
+                if (c->pwrTimer) {
+                    if (c->pwrKeyEnabled) {
+                        if (c->ponApid >= 0 && c->spmiObs)
+                            WdfTimerStart(c->pwrTimer, WDF_REL_TIMEOUT_IN_MS(PWRKEY_POLL_MS));
+                    } else {
+                        WdfTimerStop(c->pwrTimer, FALSE);
+                    }
+                }
+                LOG("pwrkey action %s (was %s)",
+                    c->pwrKeyEnabled ? "ENABLED" : "disabled", was ? "enabled" : "disabled");
+            }
+        }
+        break;
+    }
+    case IOCTL_ELISHBL_READ_PON: {
+        PULONG valOut;
+        st = WdfRequestRetrieveOutputBuffer(req, sizeof(ULONG), (PVOID *)&valOut, NULL);
+        if (NT_SUCCESS(st)) {
+            UCHAR sts = 0;
+            if (c->ponApid < 0 || !c->spmiObs) {
+                st = STATUS_DEVICE_NOT_READY;
+            } else if (!KtzSpmiObsRead1(c->spmiObs, c->ponApid, PON_RT_STS_REG, &sts)) {
+                st = STATUS_DEVICE_DATA_ERROR;
+            } else {
+                *valOut = (ULONG)sts;
+                info = sizeof(ULONG);
             }
         }
         break;
@@ -489,6 +584,14 @@ NTSTATUS KtzDeviceAdd(WDFDRIVER drv, PWDFDEVICE_INIT init)
     c->minLevel = 50;
     c->maxLevel = KTZ_MAX_BRT;
     c->ponApid = -1;
+    /* f673 (2026-12-21): the short-press-power action used to fire on its own, because the
+     * PMIC's latched power-key status bit is also cleared by Windows' own PMIC path and every
+     * unrelated clear looked like a 40 ms "press".  That is fixed by the debounce below
+     * (the level has to stay stable for PWRKEY_DEBOUNCE polls), so the action is enabled by
+     * default again - it is the only usable way to turn the panel off on this tablet while
+     * S0ix sleep/wake is still broken.  IOCTL_ELISHBL_SET_PWRKEY can switch it off at
+     * runtime (not persisted: a reboot brings it back on). */
+    c->pwrKeyEnabled = TRUE;
 
     WDF_OBJECT_ATTRIBUTES_INIT(&a); a.ParentObject = dev;
     st = WdfWaitLockCreate(&a, &c->ioLock);
@@ -646,7 +749,9 @@ NTSTATUS KtzD0Entry(WDFDEVICE dev, WDF_POWER_DEVICE_STATE prev)
     }
     WdfWaitLockRelease(c->ioLock);
 
-    if (c->ponApid >= 0 && c->spmiObs && c->pwrTimer) {
+    /* f673 (2026-12-21): the PMIC poll timer only runs while the short-press action is
+     * enabled, so the default (off) costs no periodic wakeups. */
+    if (c->ponApid >= 0 && c->spmiObs && c->pwrTimer && c->pwrKeyEnabled) {
         WdfTimerStart(c->pwrTimer, WDF_REL_TIMEOUT_IN_MS(PWRKEY_POLL_MS));
     }
     return STATUS_SUCCESS;

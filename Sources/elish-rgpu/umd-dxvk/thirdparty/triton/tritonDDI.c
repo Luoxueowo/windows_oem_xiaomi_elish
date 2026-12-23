@@ -761,6 +761,7 @@ static void APIENTRY tritonDestroyDevice(D3D10DDI_HDEVICE hDevice)
         if (p->pBlitVS)      { ID3D11VertexShader_Release(p->pBlitVS);      p->pBlitVS = NULL; }
         if (p->pBlitPS)      { ID3D11PixelShader_Release(p->pBlitPS);       p->pBlitPS = NULL; }
         if (p->pBlitSampler) { ID3D11SamplerState_Release(p->pBlitSampler); p->pBlitSampler = NULL; }
+        if (p->pBlitSamplerPoint) { ID3D11SamplerState_Release(p->pBlitSamplerPoint); p->pBlitSamplerPoint = NULL; }
         if (p->pBlitCB)      { ID3D11Buffer_Release(p->pBlitCB);            p->pBlitCB = NULL; }
         /* Drop the pooled events without closing them.  A pooled event can
          * still carry an outstanding arm: SetEventOnCompletion is serviced by

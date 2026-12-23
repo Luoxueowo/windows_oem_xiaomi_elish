@@ -19,6 +19,7 @@
 | `elish-torch/` | 后置闪光灯/手电筒 (PM8150L SPMI) | `Xiaomi Pad 5 Pro PM8150L Torch LED` |
 | `elish-rtc/` | PM8150 硬件 RTC 开机校时与自动偏移学习 (WDM) | 系统服务 `elish-rtc` |
 | `elish-rgpu/` | Adreno 650 WDDM KMD + DXVK D3D11 UMD + Mesa Turnip Vulkan ICD | `Qualcomm Adreno 650 (elish)` (`ROOT\ELISHGPU`) |
+| `elish-venus/` | Venus（IRIS2 / HFI v6xx）硬件视频解码驱动（ARM64 / WDM） | `Xiaomi Pad 5 Pro Venus Video Decoder` (`ROOT\ELISHVENUS`) |
 
 构建入口和 Windows 原生工具链要求见 [`elish-rgpu/README.md`](elish-rgpu/README.md)。`elish-rgpu\build-mesa.ps1` 默认构建 ARM64/x64/x86 的 DXVK D3D11 UMD 与 Turnip Vulkan ICD 共六个 DLL；可通过 `build-all.ps1 -BuildMesa -MesaComponents DXVK|Turnip` 只重编一个用户态组件，并保留另一个组件的产物和构建缓存。
 

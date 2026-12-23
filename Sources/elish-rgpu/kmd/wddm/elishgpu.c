@@ -219,6 +219,7 @@ typedef struct _EG_HW {
     ULONG64 PerfWinStart;                   // KeQueryInterruptTime at the window start
     ULONG64 PerfQpcFreq;
     ULONG PerfResets;                       // windows dropped: a counter went backwards
+    ULONG PerfClockChecked;                 // f670: the requested/measured clock pair was logged
     ULONG WinRuns, WinSleepRuns, WinFails;
     ULONG64 WinRunQpc, WinMaxRunQpc;        // EgHwRun wall time (TLB flush .. marker seen)
     ULONG64 WinBusyCyc, WinMaxBusyCyc;      // GPU busy cycles inside a batch (RBBM0 delta)
@@ -666,18 +667,27 @@ static BOOLEAN EgHwAttach(EG_HW *hw)
 // our leaf PTEs (AttrIndx 0, unprivileged, no execute).
 #define EG_FB_L2_FIRST      ((ULONG)((ELISH_FB_GPU_VA >> 21) & 511u))
 // D1b-6b: 32 MiB = 2 scanout buffers (0x9C000000, 0x9D000000).
-// Triple-buffer UEFI carves a 3rd 16 MiB scanout buffer (Display FB2 @ 0x9B000000..0x9C000000)
-// from HLOS 3 -> 48 MiB (24 x 2 MiB L2 blocks) when verified outside OS usable RAM.
+// f676 (2026-12-21): the UEFI now reserves 48 MiB of display memory
+// (Mu-Silicium/Platforms/Xiaomi/elishPkg/Library/MemoryMapLib/MemoryMapLib.c:
+//  "Display Reserved" 0x9C000000 / 0x03000000), so a 3rd 16 MiB scanout buffer lives
+// at 0x9E000000..0x9F000000.  It is carved out of the OS-RAM hole that the old map
+// left free, because the DXE heap is nearly full (the real device shows the UEFI using
+// it up to 0x9B008000) and cannot be shrunk to make room.
+// Three buffers remove the "wait for the previous flip to latch" stall: with only two
+// buffers every frame costs two vsyncs (59 fps on a 120 Hz panel).
 #define EG_FB_L2_COUNT_2    16u
 #define EG_FB_L2_COUNT_3    24u
-#define EG_FB2_PA           0x9B000000ull
+#define EG_FB2_PA           0x9E000000ull
 #define EG_PTE_BLOCK        0x1ull
 #define EG_PTE_XN_BLOCK     (1ull << 54)
 static ULONG g_DisplayEnable;               // D1b: registry DisplayEnable (read in DriverEntry)
-static ULONG g_FbTriple;                    // 1 if 0x9B000000..0x9C000000 is reserved outside OS RAM
+static ULONG g_FbTriple;                    // 1 if 0x9E000000..0x9F000000 is reserved outside OS RAM
+static ULONG g_FbBuffers;                   // D1c: Parameters\FbBuffers (0 auto, 1 single, 2 double, 3 triple)
+#define EG_FB1_PA           (EG_FB_PA + 0x1000000ull)
 static ULONG EgFbL2Count(VOID)
 {
-    return g_FbTriple ? EG_FB_L2_COUNT_3 : EG_FB_L2_COUNT_2;
+    // D1c: a forced single/double mode must not map the 3rd (0x9E000000) region at all.
+    return (g_FbTriple && g_FbBuffers != 1u && g_FbBuffers != 2u) ? EG_FB_L2_COUNT_3 : EG_FB_L2_COUNT_2;
 }
 static BOOLEAN EgFb2Reserved(VOID)
 {
@@ -695,6 +705,15 @@ static BOOLEAN EgFb2Reserved(VOID)
         ULONG64 start = (ULONG64)ranges[i].BaseAddress.QuadPart;
         ULONG64 end = start + (ULONG64)ranges[i].NumberOfBytes.QuadPart;
         if (start < (EG_FB2_PA + 0x1000000ull) && end > EG_FB2_PA) {
+            /* f673 (2026-12-21): the 3rd scanout buffer is not carved out of OS RAM on this
+             * unit, so the display pipeline runs with 2 buffers and every frame has to wait
+             * for the previous flip to latch -> 2 vsyncs per frame -> ~59 fps on a 120 Hz
+             * panel.  Log exactly which OS range covers 0x9E000000 so the UEFI side can be
+             * given the right hole to carve (FB2 = 0x9E000000..0x9F000000, 16 MiB). */
+            EgLog("fbmap: FB2 0x9E000000 is inside OS RAM", 0);
+            EgLog("fbmap:   overlapping range base", start);
+            EgLog("fbmap:   overlapping range size", end - start);
+            EgLog("fbmap:   overlapping range end", end);
             ExFreePool(ranges);
             return FALSE;
         }
@@ -702,6 +721,34 @@ static BOOLEAN EgFb2Reserved(VOID)
     ExFreePool(ranges);
     return TRUE;
 }
+// f676 (2026-12-21): dump the OS-visible physical memory map in the 2..4 GiB window.
+// This is the ground truth for the UEFI memory layout: the elishrgpu FB2 detection has to
+// agree with what the firmware actually carved out, and the holes here are exactly the
+// places where a third scanout buffer can live.
+static VOID EgFbDumpRanges(VOID)
+{
+    PPHYSICAL_MEMORY_RANGE ranges;
+    ULONG i;
+
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
+        return;
+    }
+    ranges = MmGetPhysicalMemoryRanges();
+    if (ranges == NULL) {
+        return;
+    }
+    EgLog("fbmap: OS physical ranges in 0x80000000..0x100000000", 0);
+    for (i = 0; ranges[i].BaseAddress.QuadPart != 0 || ranges[i].NumberOfBytes.QuadPart != 0; i++) {
+        ULONG64 start = (ULONG64)ranges[i].BaseAddress.QuadPart;
+        ULONG64 end = start + (ULONG64)ranges[i].NumberOfBytes.QuadPart;
+        if (end > 0x80000000ull && start < 0x100000000ull) {
+            EgLog("fbmap:   range base", start);
+            EgLog("fbmap:   range end", end);
+        }
+    }
+    ExFreePool(ranges);
+}
+
 static ULONG64 EgFbBlock(ULONG i)
 {
     ULONG64 pa = (i < EG_FB_L2_COUNT_2) ? (EG_FB_PA + ((ULONG64)i << 21))
@@ -741,7 +788,8 @@ static VOID EgHwMapFb(EG_HW *hw)
         EgLog("fbmap: level 2 map failed", 0);
         return;
     }
-    g_FbTriple = EgFb2Reserved() ? 1u : 0u;
+    g_FbTriple = (g_FbBuffers == 1u || g_FbBuffers == 2u) ? 0u : (EgFb2Reserved() ? 1u : 0u);
+    EgFbDumpRanges();
     for (i = 0; i < EgFbL2Count(); i++) {
         if (hw->FbL2[EG_FB_L2_FIRST + i] != 0) {
             if (g_FbTriple && i >= EG_FB_L2_COUNT_2) {
@@ -763,7 +811,7 @@ static VOID EgHwMapFb(EG_HW *hw)
     InterlockedExchange(&hw->FbMapped, 1);
     EgLog("FBMAP: framebuffer mapped for the GPU at va", ELISH_FB_GPU_VA);
     EgLog("fbmap:   first block entry", EgFbBlock(0));
-    EgLog("fbmap:   triple buffer active (0x9B000000)", g_FbTriple);
+    EgLog("fbmap:   triple buffer active (0x9E000000)", g_FbTriple);
 }
 
 // Still in place?  (Nobody else should touch these entries; checked before each answer.)
@@ -806,7 +854,6 @@ static VOID EgHwUnmapFb(EG_HW *hw)
 // 0x6000; SSPP_SRC0_ADDR 0x14; CTL_TOP 0x14, CTL_FLUSH 0x18, CTL_INTF_ACTIVE 0xF4,
 // CTL_FETCH_PIPE_ACTIVE 0xFC.  Buffer 0 is the boot framebuffer every CPU path (escape present,
 // primary copy, Present blt, bugcheck screen) writes, so they flip back to it first.
-#define EG_FB1_PA           (EG_FB_PA + 0x1000000ull)
 #define EG_DPU_CTL_PAGE_PA  0x0AE02000ull           // DPU + 0x1000
 #define EG_DPU_VIG0_PAGE_PA 0x0AE05000ull           // DPU + 0x4000
 #define EG_DPU_VIG1_PAGE_PA 0x0AE07000ull           // DPU + 0x6000
@@ -836,6 +883,34 @@ static VOID EgFlipTimerCb(PEX_TIMER Timer, PVOID Context)
 
 #define DPU_RD(b, o)        READ_REGISTER_ULONG((volatile ULONG *)((b) + (o)))
 #define DPU_WR(b, o, v)     WRITE_REGISTER_ULONG((volatile ULONG *)((b) + (o)), (v))
+
+// D1c diagnostics: second scanout buffer mapped write-combined so the display thread can
+// sample what is actually in both buffers (and the DPU's live source addresses) every 10 s.
+static volatile UCHAR *g_DiagFb1;
+static VOID EgFbDiagSample(volatile UCHAR *fb, ULONG *nzOut, ULONG *hashOut)
+{
+    static const ULONG rows[5] = { 64u, 640u, 1280u, 1920u, 2496u };
+    static const ULONG cols[7] = { 8u, 200u, 400u, 800u, 1200u, 1400u, 1592u };
+    ULONG nz = 0, h = 2166136261u, r, c;
+
+    if (fb == NULL) {
+        *nzOut = 0;
+        *hashOut = 0;
+        return;
+    }
+    for (r = 0; r < 5; r++) {
+        const volatile ULONG *row = (const volatile ULONG *)(fb + (SIZE_T)rows[r] * EG_FB_PITCH);
+        for (c = 0; c < 7; c++) {
+            ULONG v = row[cols[c]];
+            if (v != 0 && v != 0xFFFFFFFFu) {
+                nz++;
+            }
+            h = (h ^ v) * 16777619u;
+        }
+    }
+    *nzOut = nz;
+    *hashOut = h;
+}
 
 static BOOLEAN EgFlipInit(VOID)
 {
@@ -878,6 +953,8 @@ static BOOLEAN EgFlipInit(VOID)
         }
     }
     EgLog("flip: active ctls", g_FlipCtls);
+    EgLog("flip: triple active / FbBuffers knob (0 auto 1 single 2 double 3 triple)",
+          ((ULONG64)g_FbTriple << 32) | g_FbBuffers);
     EgLogFlushNow();
     if (v0 != (ULONG)EG_FB_PA || v1 != (ULONG)EG_FB_PA || g_FlipCtls == 0) {
         EgLog("flip: not the expected boot screen setup, double buffering refused", 0);
@@ -1691,9 +1768,9 @@ static VOID EgDisplayProbe(VOID)
 }
 #endif
 
-// Called by the worker once a second until the GPU is found (or 10 minutes have passed).
-// The PEP starts its GMU run 30 s or more after boot and takes a while; its ring pointer
-// must sit at the final value, idle, for five polls in a row before anything is written.
+// Called by the worker every 200 ms (10 minutes total) until the GPU is found (or 10 minutes have passed).
+// The GPU is brought up by gpu_boot.c a few seconds after boot; the ring pointer
+// must sit at the final value, idle, for five polls in a row (~1 s) before anything is written.
 static VOID EgHwPoll(EG_ADAPTER *a)
 {
     EG_HW *hw = &a->Hw;
@@ -1706,7 +1783,7 @@ static VOID EgHwPoll(EG_ADAPTER *a)
         if (hw->Polls == 1 || hw->Polls == 60) {
             EgLog("hw: waiting for the GPU power-up (gpu_boot)", hw->Polls);
         }
-        if (hw->Polls >= 600) {
+        if (hw->Polls >= 3000) {
             EgLog("hw: GPU never powered up, giving up", hw->Polls);
             hw->Done = TRUE;
         }
@@ -1742,7 +1819,7 @@ static VOID EgHwPoll(EG_ADAPTER *a)
     }
     if (!ready) {
         hw->ReadyPolls = 0;
-        if (hw->Polls >= 600) {
+        if (hw->Polls >= 3000) {
             EgLog("hw: gpu never reached the PEP's final state, giving up", hw->Polls);
             EgLogFlushNow();
             hw->Done = TRUE;
@@ -1906,6 +1983,14 @@ static VOID EgPerfWindow(EG_ADAPTER *a)
         khz = d[0] != 0 ? (d[1] * 19200u) / d[0] : 0;
         EgLog("perf: ---- window ms", win / 10000u);
         EgLog("perf: gpu clock khz (cycles / always-on)", khz);
+        if (hw->PerfClockChecked == 0) {
+            /* f670 (2026-12-21): the level the GMU accepted against the core clock the
+             * GPU actually runs at.  A vote the GMU took but the hardware could not serve
+             * shows up here as a measured clock far below the requested one. */
+            hw->PerfClockChecked = 1;
+            EgLog("perf: gpu clock requested / measured khz",
+                  ((ULONG64)GmuHfiGetCurrentFreqKhz() << 32) | (khz & 0xFFFFFFFFu));
+        }
         EgLog("perf: gpu cycles per ms of window (avg khz incl. clock-off time)", d[1] * 10000u / win);
         EgLog("perf: gpu busy permille of cycles (rbbm status masked)", EgPm(d[3], d[1]));
         EgLog("perf: cp busy permille of cycles", EgPm(d[2], d[1]));
@@ -2280,9 +2365,9 @@ static VOID EgWorker(PVOID context)
         KeWaitForSingleObject(&a->WorkEvent, Executive, KernelMode, FALSE, &wait);
         if (a->Started && a->WorkerStop == 0) {
             EgCompleteOnce(a);
-            if (!a->Hw.Done) {              // W2a: once a second until the PEP's GPU is found
+            if (!a->Hw.Done) {              // W2a: every 200 ms until the GPU is attached
                 ULONG64 now = KeQueryInterruptTime();
-                if (now - a->Hw.LastPoll >= 10000000ull) {
+                if (now - a->Hw.LastPoll >= 2000000ull) {
                     a->Hw.LastPoll = now;
                     EgHwPoll(a);
                 }
@@ -2470,6 +2555,42 @@ static ULONG EgReadDisplayEnable(PUNICODE_STRING registry)
     EgLog("disp: registry DisplayEnable status", (ULONG)st);
     EgLog("disp: registry DisplayEnable value", NT_SUCCESS(st) ? value : 0);
     return NT_SUCCESS(st) ? value : 0;
+}
+
+// D1c: Parameters\FbBuffers (REG_DWORD): 0 / missing = auto (triple if 0x9E000000..0x9F000000 is
+// outside OS RAM, else double), 1 = single buffer (UMD writes buffer 0 only, no flips),
+// 2 = double (never use FB2), 3 = triple (only if FB2 is really reserved).
+static ULONG EgReadFbBuffers(PUNICODE_STRING registry)
+{
+    WCHAR buf[300];
+    UNICODE_STRING path;
+    RTL_QUERY_REGISTRY_TABLE q[2];
+    ULONG value = 0;
+    NTSTATUS st;
+
+    if (registry == NULL || registry->Buffer == NULL ||
+        registry->Length + 32u * sizeof(WCHAR) > sizeof(buf)) {
+        return 0;
+    }
+    RtlInitEmptyUnicodeString(&path, buf, sizeof(buf));
+    RtlCopyUnicodeString(&path, registry);
+    if (!NT_SUCCESS(RtlAppendUnicodeToString(&path, L"\\Parameters")) ||
+        path.Length + sizeof(WCHAR) > path.MaximumLength) {
+        return 0;
+    }
+    buf[path.Length / sizeof(WCHAR)] = L'\0';
+    RtlZeroMemory(q, sizeof(q));
+    q[0].Flags = RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_REQUIRED | RTL_QUERY_REGISTRY_TYPECHECK;
+    q[0].Name = L"FbBuffers";
+    q[0].EntryContext = &value;
+    q[0].DefaultType = (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_NONE;
+    st = RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, buf, q, NULL, NULL);
+    if (!NT_SUCCESS(st) || value > 3u) {
+        value = 0;
+    }
+    EgLog("disp: registry FbBuffers (0 auto 1 single 2 double 3 triple) status / value",
+          ((ULONG64)(ULONG)st << 32) | value);
+    return value;
 }
 
 // Software vsync: own notify buffer (the worker's Notify is for DMA completions); dxgkrnl
@@ -2953,6 +3074,29 @@ static VOID EgDisplayThread(PVOID context)
             }
             EgLog("disp:   flips (primary seq / 2)", (ULONG)a->PrimarySeq / 2u);
             EgLog("disp:   flips (calls) / umd primary shown", ((ULONG64)(ULONG)a->Flips << 32) | (ULONG)a->PrimaryNoCopy);
+            // D1c diagnostics: live DPU source addresses, flip counters and the content of both
+            // scanout buffers (FB0 = EG_FB_PA, FB1 = EG_FB1_PA), sampled without touching anything.
+            if (g_FlipState == 1 && g_DpuVig0 != NULL && g_DpuVig1 != NULL) {
+                ULONG a0 = DPU_RD(g_DpuVig0, EG_SSPP_SRC0_ADDR);
+                ULONG a1 = DPU_RD(g_DpuVig1, EG_SSPP_SRC0_ADDR);
+                ULONG nz0 = 0, h0 = 0, nz1 = 0, h1 = 0;
+                EgLog("disp:   diag vig0 / vig1 src0", ((ULONG64)a0 << 32) | a1);
+                EgLog("disp:   diag front / flips / eflp",
+                      ((ULONG64)(ULONG)g_FbFront << 52) | ((ULONG64)(ULONG)g_Flips << 20) |
+                      ((ULONG)g_EflpFlips & 0xFFFFFu));
+                EgLog("disp:   diag timeouts / pending / triple",
+                      ((ULONG64)(ULONG)g_FlipTimeouts << 32) | ((ULONG64)(EgFlipPending() ? 1u : 0u) << 16) |
+                      (ULONG)(g_FbTriple ? 1u : 0u));
+                EgFbDiagSample(a->Fb, &nz0, &h0);
+                EgFbDiagSample(g_DiagFb1, &nz1, &h1);
+                EgLog("disp:   diag fb0 nz / hash", ((ULONG64)nz0 << 32) | h0);
+                EgLog("disp:   diag fb1 nz / hash", ((ULONG64)nz1 << 32) | h1);
+                if (a->Fb != NULL && g_DiagFb1 != NULL) {
+                    ULONG v0 = *(const volatile ULONG *)(a->Fb + (SIZE_T)1280u * EG_FB_PITCH + 400u);
+                    ULONG v1 = *(const volatile ULONG *)(g_DiagFb1 + (SIZE_T)1280u * EG_FB_PITCH + 400u);
+                    EgLog("disp:   diag pixel fb0 / fb1", ((ULONG64)v0 << 32) | v1);
+                }
+            }
         }
     }
     if (a->DisplayTimer != NULL) {
@@ -2980,6 +3124,11 @@ static VOID EgDisplayStart(EG_ADAPTER *a)
     EgLog("disp: framebuffer mapped", (ULONG_PTR)a->Fb);
     if (a->Fb == NULL) {
         return;                             // stay render only
+    }
+    if (g_DiagFb1 == NULL) {                // D1c diagnostics: second buffer for sampling
+        pa.QuadPart = (LONGLONG)EG_FB1_PA;
+        g_DiagFb1 = (volatile UCHAR *)MmMapIoSpaceEx(pa, EG_FB_SIZE, PAGE_READWRITE | PAGE_WRITECOMBINE);
+        EgLog("disp: second framebuffer mapped (diag)", (ULONG_PTR)g_DiagFb1);
     }
     KeInitializeEvent(&a->DisplayWake, SynchronizationEvent, FALSE);
     a->Visible = 1;
@@ -5255,6 +5404,32 @@ static NTSTATUS APIENTRY EgPresent(HANDLE hContext, DXGKARG_PRESENT *a)
         if (src == NULL || dst == NULL || dst->StdType != D3DKMDT_STANDARDALLOCATION_SHAREDPRIMARYSURFACE) {
             return STATUS_NOT_SUPPORTED;
         }
+        /*
+         * f681 (2026-12-21): the "blt to shared primary" that dxgkrnl hands us after the
+         * compositor's own present is a frame we have ALREADY put into the framebuffer:
+         * the DWM swap chain is rendered by our own UMD, which does the full-screen GPU
+         * copy into the FB and then flips the DPU onto it (the EFLP escape).  The
+         * allocation carries NoCopy, exactly like the primary does.
+         *
+         * Copying it a second time was not just wasted work: the old code called
+         * EgFbFront0() first, which forced the DPU back to buffer 0 and then waited two
+         * frame times (2 x 20 ms) for the flip to latch - and that flip also overwrote
+         * the buffer the UMD had just programmed.  Measured on the 6 GB unit:
+         *   EFLP requests  ~85 /s   (the real frames)
+         *   DPU flips     ~250 /s   (85 real + 165 bogus ones from EgFbFront0)
+         * i.e. 41 ms of stall per bogus flip, and the image was torn apart because the
+         * DPU was pointed at a different buffer than the one being written.
+         *
+         * So: accept the present, do not touch the DPU, do not copy.
+         */
+        if (src->NoCopy) {
+            static volatile LONG nclogged;
+            g_ElishMsmState.present_serial++;
+            if (InterlockedIncrement(&nclogged) <= 8) {
+                EgLog("disp: present accepted without copy (UMD already in FB), flags", a->Flags.Value);
+            }
+            return STATUS_SUCCESS;
+        }
         if (src->ApMapped) {
             addr = (LONGLONG)src->ApBase << PAGE_SHIFT;
         } else if (srcSeg == EG_APERTURE_ID && srcPhys > 0) {
@@ -5527,7 +5702,15 @@ static NTSTATUS APIENTRY EgEscape(HANDLE hAdapter, const DXGKARG_ESCAPE *a)
         } else if (q->buffer == ELISH_FLIP_WAIT) {
             w = EgFlipWait(q->max_wait_us < 50000u ? q->max_wait_us : 50000u);
         } else if (q->buffer <= maxBuf) {
-            w = EgFlipWait(20000);          // the previous flip must have latched
+            // f677 (2026-12-21): with three scanout buffers the DPU does not need the
+            // previous flip to have latched before a new address is programmed: the buffer
+            // we point at is neither the one being scanned out nor the one pending, and
+            // the hardware samples SSPP_SRC0_ADDR at the next frame start on its own.
+            // Waiting here anyway cost a full vsync per frame (66 fps on a 120 Hz panel
+            // instead of the panel rate), because the previous flip only latches at the
+            // next frame boundary.  With two buffers the wait is still required: the
+            // back buffer may well be the one currently on screen.
+            w = g_FbTriple ? 0u : EgFlipWait(20000);   // the previous flip must have latched
             EgFlipWrite(q->buffer);
             InterlockedIncrement(&g_EflpFlips);
             if (InterlockedIncrement(&flogged) <= 6) {
@@ -5543,9 +5726,9 @@ static NTSTATUS APIENTRY EgEscape(HANDLE hAdapter, const DXGKARG_ESCAPE *a)
         q->pending = EgFlipPending() ? 1u : 0u;
         q->waited_us = w;
         q->timeouts = (unsigned)g_FlipTimeouts;
-        q->gpu_va1 = ELISH_FB1_GPU_VA;
+        q->gpu_va1 = (g_FbBuffers == 1u) ? 0ull : ELISH_FB1_GPU_VA;
         if (a->PrivateDriverDataSize >= sizeof(struct elish_escape_flip)) {
-            q->gpu_va2 = g_FbTriple ? ELISH_FB2_GPU_VA : 0ull;
+            q->gpu_va2 = (g_FbTriple && g_FbBuffers != 1u && g_FbBuffers != 2u) ? ELISH_FB2_GPU_VA : 0ull;
         }
         return STATUS_SUCCESS;
     }
@@ -5729,7 +5912,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
 
     KeInitializeEvent(&g_LogLock, SynchronizationEvent, TRUE);
     KeInitializeEvent(&g_LogWake, SynchronizationEvent, FALSE);
-    EgLog("elish-rgpu Adreno 650 WDDM KMD v2 entry, build", 0x0519);
+    EgLog("elish-rgpu Adreno 650 WDDM KMD v2 entry, build", 0x051E);
     KeInitializeSpinLock(&g_ElishMsmLock);
     ElishMsmStateInit(&g_ElishMsmState);
     g_ElishCrashGuarded = ElishCheckCrashGuardDisabled();
@@ -5741,6 +5924,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
     EgLog("load number in this boot", g_LoadNo);
     g_DisplayEnable = EgReadDisplayEnable(registry);
     g_FbHz = EgReadRefreshHz(registry);          // K1  // D1b: 1 = take the screen (default off)
+    g_FbBuffers = EgReadFbBuffers(registry);     // D1c: 0 auto (default)
     InitializeObjectAttributes(&oa, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
     if (NT_SUCCESS(PsCreateSystemThread(&g_LogThread, THREAD_ALL_ACCESS, &oa, NULL, NULL,
                                         EgLogThread, NULL))) {

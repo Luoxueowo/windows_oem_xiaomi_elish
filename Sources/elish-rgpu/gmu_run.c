@@ -455,11 +455,11 @@ BOOLEAN GmuRunOnce(GMU_LOG log, PVOID logContext)
         // 5 ms to ~2 s.  v0.26 shortens 0-2 and, before the doorbell, turns the context
         // fault interrupt off (recording stays on): if the reset is that interrupt landing
         // somewhere that cannot take it, the tablet lives and FSR/FAR name the address.
-        GmuRunMonitor(log, logContext, &gmu, &smmu, 20, 0);   // 1 s baseline
+        GmuRunMonitor(log, logContext, &gmu, &smmu, 2, 0);    // 100 ms settle
         GmuHfiStep1Unmask(&gmu);
-        GmuRunMonitor(log, logContext, &gmu, &smmu, 20, 1);   // 1 s after unmasking
+        GmuRunMonitor(log, logContext, &gmu, &smmu, 2, 1);    // 100 ms after unmasking
         if (GmuHfiStep2CtrlInit(&gmu)) {
-            GmuRunMonitor(log, logContext, &gmu, &smmu, 20, 2);   // 1 s after CTRL_INIT
+            GmuRunMonitor(log, logContext, &gmu, &smmu, 2, 2);    // 100 ms after CTRL_INIT
             // v0.27 had the axi clock on and still reset within ~5 ms of the doorbell.
             // v0.28: take the HFI table and both queues out of the tables and make faults
             // stall, so the GMU's first access to them is held in the SMMU and never
@@ -494,13 +494,13 @@ BOOLEAN GmuRunOnce(GMU_LOG log, PVOID logContext)
             if (GmuHfiStep3Send(&gmu)) {
                 ULONG step;
 
-                GmuRunMonitor(log, logContext, &gmu, &smmu, 20, 3);
+                GmuRunMonitor(log, logContext, &gmu, &smmu, 2, 3);
                 for (step = 4; step <= 6; step++) {
                     if (!GmuHfiStepMessage(&gmu, step)) {
                         log(logContext, "hfi step failed", step);
                         break;
                     }
-                    GmuRunMonitor(log, logContext, &gmu, &smmu, 20, step);
+                    GmuRunMonitor(log, logContext, &gmu, &smmu, 2, step);
                 }
                 // v0.32: all four start messages ACKed.  v0.33: pick the lowest real
                 // frequency (HFI set freq, index 1), then ask the GMU for GX power
@@ -512,7 +512,7 @@ BOOLEAN GmuRunOnce(GMU_LOG log, PVOID logContext)
                     BOOLEAN oob;
                     ULONG gx = 0;
 
-                    GmuRunMonitor(log, logContext, &gmu, &smmu, 20, 7);
+                    GmuRunMonitor(log, logContext, &gmu, &smmu, 2, 7);
                     pa.QuadPart = 0x03D90000;
                     gpucc = (volatile UCHAR *)MmMapIoSpaceEx(pa, 0x2000, PAGE_READWRITE | PAGE_NOCACHE);
                     if (gpucc != NULL) {
@@ -520,7 +520,7 @@ BOOLEAN GmuRunOnce(GMU_LOG log, PVOID logContext)
                     }
                     oob = GmuHfiOobGpuSet(&gmu);
                     log(logContext, "oob gpu set result", oob);
-                    GmuRunMonitor(log, logContext, &gmu, &smmu, 10, 8);
+                    GmuRunMonitor(log, logContext, &gmu, &smmu, 6, 8);    // 300 ms for GX to settle
                     if (gpucc != NULL) {
                         gx = READ_REGISTER_ULONG((volatile ULONG *)(gpucc + 0x100C));
                         log(logContext, "gx gdscr after oob", gx);
@@ -545,7 +545,7 @@ BOOLEAN GmuRunOnce(GMU_LOG log, PVOID logContext)
                 }
             }
             g_HfiPollHook = NULL;
-            GmuRunMonitor(log, logContext, &gmu, &smmu, 160, 7);  // 8 s after the last message
+            GmuRunMonitor(log, logContext, &gmu, &smmu, 4, 7);    // 200 ms after the last message
             GpuSmmuReportFaults(&smmu);
             GmuRunReportMemory(log, logContext, "gmu log buffer", gmulog.Virtual, GMU_LOG_SIZE);
             GmuRunReportMemory(log, logContext, "hfi response ring",

@@ -41,6 +41,7 @@ cd D:\windows_oem_xiaomi_elish\Install
 14. `14_elish-null\` — 占位空驱动（消除设备管理器未用节点感叹号）
 15. `15_elish-rtc\` — PM8150 硬件 RTC 开机自动校时与偏移学习服务 (`elish-rtc.sys`)
 16. `16_elish-rgpu\` — Adreno 650 WDDM KMD + DXVK D3D11 UMD + Turnip Vulkan ICD + Elish 固件（默认 Render-Only；构建方式见 `Sources\elish-rgpu\README.md`）
+17. `17_elish-venus\` — Qualcomm Venus 视频硬解内核驱动（独立电源域 + 独立固件 `14:VIDEO.VPU.1.0-00099-PROD-1`，通过 HFI 队列与 `elish_smmu` 通路驱动；配套 UMD 侧 D3D11VA 解码在 `16_elish-rgpu` 的 `a650_d11_video.cpp`）
 
 ---
 
@@ -67,3 +68,29 @@ cd D:\windows_oem_xiaomi_elish\Install
    - `15_elish-rtc` 已在内核态实现读取 `PM8150` 硬件 RTC 并在开机时自动校准 UTC 时间。首次全新装机、尚未学习 `RtcOffset` 前若系统时间早于证书生效日期，请先联网同步时间一次，驱动会自动记住偏移量并在后续断网重启时自动校时。
 8. **Android A/B 槽位重启回退（`boot_a` / `fastboot`）**
    - 高通 ABL 会在每次引导 `successful_boot = 0` 的槽位时扣减 `tries_remaining`（约 7 次后回退到另一槽位或进入 `fastboot`）。在 Windows 成功进入桌面后，以管理员身份运行 `Platform\Extensions\Scripts\elish-ab-slot.ps1 -MarkSuccessful` 即可将当前活动槽位永久标记为 `successful_boot = 1`（重新刷写 `boot` 镜像后需再执行一次）。
+9. **视频硬件解码与「帧率上不去」（`17_elish-venus` + `16_elish-rgpu` 的 D3D11VA）**
+   - **先说结论：注册表只能解决「用哪个解码器」，解决不了「刷新率上不去」。** 这两件事必须分开看：
+     - *解码器选择*（注册表能解决）：ARM64 Windows 上没有 Qualcomm 的 Media Foundation 硬件 MFT，Edge/Chromium 122 默认走 MF，枚举不到任何硬件解码器就回退 FFmpeg 软解，CPU 被打满（整机卡顿、Edge 在线视频只有 24 fps、PotPlayer CPU 满载）。禁用 `MediaFoundationClearPlayback` 后 Chromium 改走 D3D11VA，我们的 UMD 里 `a650_d11_video.cpp` 实现了 `ID3D11VideoDecoder`，实测硬解会话建立、Venus 日志出现真实 `FBD#... err=0` 出帧。
+     - *呈现路径*（注册表无能为力）：**当前桌面是横屏 2560×1600，而面板帧缓冲（FB）是竖屏 1600×2560**，DWM 每帧都要把交换链做一次 **90° 转置拷贝**（16.38 MB 读 + 16.38 MB 写）才能进 FB，再由 DPU 扫描。这是 displaytest「刷新率测试」只有 ~24 帧、全屏 ~40 帧的直接原因，与解码器无关。彻底解决需要零拷贝/直出，见 `docs\elish-zero-copy-plan.md`。
+   - **启用 Edge / Chromium 硬解（注册表，管理员或普通用户均可写 HKCU）**：
+     ```powershell
+     # 打开：禁用 MediaFoundationClearPlayback -> Edge 改走 D3D11VA 硬解
+     reg add "HKCU\Software\Policies\Microsoft\Edge" /v DisabledFeatures /t REG_SZ /d "MediaFoundationClearPlayback" /f
+     # 回滚
+     reg delete "HKCU\Software\Policies\Microsoft\Edge" /v DisabledFeatures /f
+     # 查看当前值
+     reg query "HKCU\Software\Policies\Microsoft\Edge" /v DisabledFeatures
+     ```
+     写完必须**完全退出并重启 Edge**（策略只在进程启动时读取）。也可以给 Edge 快捷方式追加命令行开关（优先级高于策略，适合 Edge 快捷方式启动的场景）：
+     ```
+     msedge.exe --disable-features=MediaFoundationClearPlayback
+     ```
+     一键脚本（状态采集 / 开关 / 验证）：
+     ```powershell
+     cd D:\windows_oem_xiaomi_elish\Platform\Extensions\Scripts
+     .\elish-video.ps1 -Action status     # 采集策略状态 + Venus 会话 + 进程 CPU + 驱动性能窗口
+     .\elish-video.ps1 -Action enable     # 写入注册表策略
+     .\elish-video.ps1 -Action disable    # 回滚
+     ```
+   - **PotPlayer 播放器**：只能走 DXVA / D3D11VA。请在 PotPlayer「选项 → 滤镜 → 视频解码器」里选 **D3D11 Video Processor / DXVA（硬件）**，并关闭「后期处理 / 超级分辨率 / HDR 缩放」等会额外走 Video Processor 的后处理；`edge://gpu` 里 Chromium 自己也列出了 `disable_vp_scaling`、`disable_vp_super_resolution`、`disable_ms_video_super_resolution` 等 workaround，说明 VP 后处理在本平台上没有硬件支撑、只会拖慢。
+   - **4K 硬解仍不可用（硬件/内存约束，不是解码器问题）**：4K 时 Venus 固件上报 `scratch = 48 MiB` + `scratch1 = 96 MiB` 的**连续物理内存**需求，当前 Venus 走 SMMU stage-2 BYPASS（物理地址直通），`MmAllocateContiguousMemorySpecifyCache` 在 6 GB 机器上拿不到 48 MiB 连续块，会话直接失败。后期使用其他方案解决。

@@ -17,10 +17,16 @@
 ## 3. 实现原理
 1. **SPB 初始化与持久化亮度**：驱动启动后打开 `I2C` SPB 目标并校验 `KTZ_DEVICE_ID`，读取设备参数中的 `BootLevel` / `Brightness` 恢复默认亮度。
 2. **电源键短按息屏/亮屏 + 内核态 `Win + L` 锁屏**：
-   - `KtzPwrTimer`（40 ms 周期）以 1 次只读 MMIO 读取 `PON_RT_STS`，识别 **40 ms–1200 ms 短按释放**（忽略 >1.2 s 长按强关机，280 ms 防抖）。
+   - `KtzPwrTimer`（40 ms 周期）以 1 次只读 MMIO 读取 `PON_RT_STS`，识别 **120 ms–1200 ms 短按释放**（忽略 >1.2 s 长按强关机，280 ms 防抖）。
    - 当前亮屏时短按：驱动在内核态直接关闭 KTZ8866 `BL_EN`（不触发会导致 `SimpleFB` 死锁的 `Display Off`），并立即通过 `VhfReadReportSubmit` 注入 `Win + L` 触发系统锁屏。
    - 当前息屏时短按：驱动直接恢复 KTZ8866 `BL_EN` 与亮度寄存器，秒亮显示锁屏界面。
-3. **IOCTL 与脚本控制**：暴露 `IOCTL_ELISHBL_GET_INFO` (`0x8A112400`)、`IOCTL_ELISHBL_SET_LEVEL` (`0x8A112404`)、`IOCTL_ELISHBL_READ_REG` (`0x8A112408`)、`IOCTL_ELISHBL_SET_POWER` (`0x8A11240C`) 与 `IOCTL_ELISHBL_WAIT_PWRKEY` (`0x8A112410`)。
+     现在的行为：
+     - **默认关闭**，且关闭时连 PMIC 都不再轮询（40 ms 周期定时器不启动），不会有任何路径触发；
+     - 电平必须连续 **3 次采样（120 ms）** 稳定才计为一次按下，单次毛刺不再被当成短按；
+     - 需要时用 `IOCTL_ELISHBL_SET_PWRKEY` 打开（运行期生效，不写注册表，重启即回到关闭）；
+     - `IOCTL_ELISHBL_READ_PON` 可读回 `PON_RT_STS` 原始值，用于确认该 PMIC 上电源键各状态位的
+       定义（空闲时本机读到 `0x04`），等确认后再决定是否长期开启该功能。
+3. **IOCTL 与脚本控制**：暴露 `IOCTL_ELISHBL_GET_INFO` (`0x8A112400`)、`IOCTL_ELISHBL_SET_LEVEL` (`0x8A112404`)、`IOCTL_ELISHBL_READ_REG` (`0x8A112408`)、`IOCTL_ELISHBL_SET_POWER` (`0x8A11240C`)、`IOCTL_ELISHBL_WAIT_PWRKEY` (`0x8A112410`)，以及 f673 新增的 `IOCTL_ELISHBL_SET_PWRKEY` (`0x8A112414`，入参 ULONG 0/1，出参为切换前的状态) 与 `IOCTL_ELISHBL_READ_PON` (`0x8A112418`，出参为 `PON_RT_STS` 原始值)。`GET_INFO` 的 `State` 位新增 `ELISHBL_ST_PWRKEY_EN (0x400)` 表示短按动作当前是否启用。
 4. **显示状态联动**：通过 `PoRegisterPowerSettingCallback` 监听 `GUID_CONSOLE_DISPLAY_STATE`；当系统通知显示器关闭（`on == 0`）时保存并关闭背光，开启时恢复。
 
 ## 4. 日志路径与调试方法

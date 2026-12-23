@@ -1,5 +1,5 @@
 ﻿param(
-    [ValidateSet("status", "display-on", "display-off", "debug-on", "debug-off")]
+    [ValidateSet("status", "display-on", "display-off", "autorotate", "debug-on", "debug-off")]
     [string]$Action = "status"
 )
 
@@ -75,6 +75,8 @@ function Set-ElishDisplayMode([bool]$Enable) {
         # Store both values persistently.  Start=4 is applied on the next boot, not live-unloaded.
         Set-DwordRegistryValue $basicDisplayService "Start" 4
         Set-DwordRegistryValue $rgpuParams "DisplayEnable" 1
+        # GPU display mode also enables gravity-sensor auto-rotation (safe: values only take effect at boot).
+        Enable-ElishAutoRotate
         $verifyStart = Get-RegistryValue $basicDisplayService "Start"
         $verifyDisplay = Get-RegistryValue $rgpuParams "DisplayEnable"
         if ([int]$verifyStart -ne 4 -or [int]$verifyDisplay -ne 1) {
@@ -107,6 +109,21 @@ function Set-ElishDisplayMode([bool]$Enable) {
     Write-Host "elishrgpu DisplayEnable=0; BasicDisplay restore attempted. Restart Windows to apply." -ForegroundColor Cyan
 }
 
+function Enable-ElishAutoRotate {
+    # Gravity-sensor auto-rotation: the sensor stack (elish-sensors) already exposes the 3D
+    # accelerometer and Simple Device Orientation Sensor, but Windows only drives screen rotation
+    # when AutoRotation is unlocked, the device is in slate mode (ConvertibleSlateMode=0) and its
+    # form factor is Tablet (DeviceForm=2).  Read at boot only, so a restart is required.
+    $autoRot = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AutoRotation"
+    $prio    = "HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl"
+    $oem     = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\OEM"
+    Set-DwordRegistryValue $autoRot "Enable" 1
+    Set-DwordRegistryValue $autoRot "SensorPresent" 1
+    Set-DwordRegistryValue $autoRot "SlateEnable" 1
+    Set-DwordRegistryValue $prio "ConvertibleSlateMode" 0
+    Set-DwordRegistryValue $oem "DeviceForm" 2
+}
+
 function Show-DisplayInventory {
     Write-Host "`nDisplay-class PnP devices:" -ForegroundColor Cyan
     $items = @(Get-PnpDevice -Class Display -ErrorAction SilentlyContinue)
@@ -124,6 +141,18 @@ function Show-DisplayInventory {
 
 if ($Action -eq "display-on" -or $Action -eq "display-off") {
     Set-ElishDisplayMode ($Action -eq "display-on")
+    return
+}
+
+if ($Action -eq "autorotate") {
+    Assert-Administrator
+    Enable-ElishAutoRotate
+    Write-Host ("AutoRotation: Enable={0} SlateEnable={1} SensorPresent={2} ConvertibleSlateMode={3} DeviceForm={4}. Restart Windows to apply." -f `
+        (Get-RegistryValue "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AutoRotation" "Enable"), `
+        (Get-RegistryValue "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AutoRotation" "SlateEnable"), `
+        (Get-RegistryValue "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AutoRotation" "SensorPresent"), `
+        (Get-RegistryValue "HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl" "ConvertibleSlateMode"), `
+        (Get-RegistryValue "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\OEM" "DeviceForm")) -ForegroundColor Cyan
     return
 }
 
