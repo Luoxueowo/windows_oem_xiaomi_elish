@@ -50,7 +50,7 @@ windows_oem_xiaomi_elish/
 | **设备管理器无感叹号** | ✅ 已适配 | `14_elish-null` | 空驱动匹配 45 个未使用的平台占位 ACPI ID |
 | **PM8150 硬件 RTC 校时** | ✅ 已适配 | `15_elish-rtc` | 内核态读取 `PM8150` 硬件秒计数器并在开机时自动校准 UTC 时间，支持自动学习偏移量（零脚本） |
 | **Adreno 650 WDDM 渲染驱动** | 🔧 调试中 | `16_elish-rgpu` + DXVK D3D11 / Turnip | WDDM KMD、MSM Escape/BO/Syncobj、DXVK D3D11 UMD 与 Turnip Vulkan ICD；安装后默认采用 `DisplayEnable = 0`（Render-Only 仅渲染加速），通过 `elish-gpu.ps1 display-on` 开启 WDDM 桌面接管, 目前仍处于调试阶段（DWM存在重启现象）。 |
-| **Adreno 650 视频硬解驱动** | 🔧 调试中 | `17_elish-venus — Venus（IRIS2 / HFI v6xx） | 目前仍处于调试阶段，具体参阅elish-venus源码目录说明文档 |
+| **Adreno 650 视频硬解驱动** | 🔧 调试中 | `17_elish-venus | 目前仍处于调试阶段，具体参阅elish-venus源码目录说明文档 |
 
 
 ---
